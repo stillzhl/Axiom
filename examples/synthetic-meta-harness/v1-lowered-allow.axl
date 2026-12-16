@@ -1,0 +1,65 @@
+;;; Lowers via axiom lower-v1 into the exact Spec-0001 examples/synthetic-project/allow.edn scenario.
+
+(let [contract
+      {:schema/version 1
+       :project/id "synthetic-project"
+       :specs
+       [(defspec "S-001"
+          "sha256:89f79c9acc0417f04663d20456bdd41fcfa58585372a31073c4fdfb1e6a974a7"
+          :accepted
+          :approval "synthetic-owner-approval")]
+       :tasks
+       [(deftask "T-001"
+          :spec "S-001"
+          :depends-on #{}
+          :scope #{"test/" "src/"}
+          :obligations #{"O-001"})]
+       :obligations
+       [(defobligation "O-001" :test-suite
+          :suite "synthetic-unit"
+          :profile "jdk17")]}
+      policy
+      {:schema/version 1
+       :accepted-states #{:accepted :verified}
+       :producers #{"synthetic-runner"}
+       :recipe-digest "sha256:5122ca2cc19ad1e61e2c988b1ebf987fab9af381240cc367d817e78286eb6703"
+       :max-age-seconds 300}
+      c-dig (canonical-digest contract)
+      p-dig (canonical-digest policy)
+      r-dig (get policy :recipe-digest)
+      candidate
+      {:repository "synthetic-project"
+       :base "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+       :head "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+       :tested-commit "cccccccccccccccccccccccccccccccccccccccc"
+       :tested-tree "dddddddddddddddddddddddddddddddddddddddd"
+       :contract-digest c-dig
+       :policy-digest p-dig
+       :recipe-digest r-dig}]
+  (lower-v1-scenario
+   :contract contract
+   :policy policy
+   :candidate candidate
+   :events
+   [{:id "ev-001"
+     :type :evidence
+     :payload
+     {:observed-at 1000
+      :producer "synthetic-runner"
+      :recipe-digest r-dig
+      :candidate candidate
+      :obligation "O-001"
+      :result :pass
+      :suite "synthetic-unit"
+      :attempt 1
+      :profile "jdk17"}}]
+   :task "T-001"
+   :now 1100
+   :changes
+   {:complete? true
+    :files
+    [{:kind :modify
+      :old-path "src/example.clj"
+      :new-path "src/example.clj"
+      :old-mode "100644"
+      :new-mode "100644"}]}))

@@ -59,7 +59,31 @@ The goal is eventually to **use Axiom to drive its own development**, starting
 with advisory self-evaluation and advancing to guarded agent execution. A
 candidate must not replace the trusted evaluator or policy approving it.
 
+## Native Common Lisp Runtime & `.axl` Meta-Harness (Zero JVM)
+
+On Linux with `sbcl` (`libsqlite3`, `git`, `curl`, no Quicklisp or JVM needed):
+
+```sh
+./scripts/axiom lang-spec --format json
+./scripts/axiom validate --input examples/synthetic-project/allow.edn
+./scripts/axiom evaluate --input examples/synthetic-project/allow.edn
+./scripts/axiom evaluate --input examples/synthetic-meta-harness/dist-consensus-allow.axl
+./scripts/axiom evaluate --input examples/synthetic-meta-harness/dist-consensus-split-brain-deny.axl
+./scripts/axiom query --input examples/synthetic-meta-harness/dist-consensus-split-brain-deny.axl \
+  --goal '[:two-leaders 7]' --format json
+./scripts/axiom scaffold --template distributed-systems --project-id my-proj > starter.axl
+./scripts/sbcl --script cl/test/run-tests.lisp
+```
+
+`./scripts/axiom` compiles [cl/build.lisp](cl/build.lisp) via `sb-ext:save-lisp-and-die`
+into a standalone ELF binary (`.cache/cl-out/bin/axiom`) providing full
+Spec `0001`–`0006` CLI/SQLite parity with Clojure plus the step-bounded `.axl`
+meta-harness Lisp, stratified Kleene $K_3$ Datalog solver, fault matrices, and
+Spec-0001 lowering (`lower-v1`). See [Meta-Harness guide](docs/meta-harness.md)
+and [Spec 0007](specs/0007-cl-meta-harness/requirements.md).
+
 - [Roadmap](docs/roadmap.md) and [self-hosting gates](docs/self-hosting.md)
+- [Meta-Harness `.axl` DSL](docs/meta-harness.md) and [Clojure self-hosting proof](docs/self-hosting/spec-0007-cl-governance.md)
 - [Architecture](docs/architecture.md) and [offline protocol](docs/protocol.md)
 - [Initial implementation spec](specs/0001-offline-kernel/requirements.md)
 - [Full proposed design](docs/design-plan.md)

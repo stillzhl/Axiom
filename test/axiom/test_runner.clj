@@ -28,7 +28,8 @@
             [axiom.patch-test]
             [axiom.agent-test]
             [axiom.adapters.pr-test]
-            [axiom.supervisor-test]))
+            [axiom.supervisor-test]
+            [axiom.cl-parity-test]))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (test/run-tests 'axiom.kernel-test
@@ -59,6 +60,7 @@
                                              'axiom.patch-test
                                              'axiom.agent-test
                                              'axiom.adapters.pr-test
-                                             'axiom.supervisor-test)]
+                                             'axiom.supervisor-test
+                                             'axiom.cl-parity-test)]
     (shutdown-agents)
     (System/exit (if (zero? (+ fail error)) 0 1))))

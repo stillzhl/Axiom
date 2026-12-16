@@ -58,7 +58,9 @@ gate_out=$(mktemp /tmp/axiom-gate-XXXXXX.edn)
 gate_ledger=$(mktemp /tmp/axiom-gate-ledger-XXXXXX.db)
 gate_replay_out=$(mktemp /tmp/axiom-gate-replay-XXXXXX.edn)
 gate_policy_out=$(mktemp /tmp/axiom-gate-policy-XXXXXX.edn)
-trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out"' EXIT
+cl_lowered=$(mktemp /tmp/axiom-cl-lowered-XXXXXX.edn)
+cl_scaffold=$(mktemp /tmp/axiom-cl-scaffold-XXXXXX.axl)
+trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out" "$cl_lowered" "$cl_scaffold"' EXIT
 LEDGER_DB="$ledger_db" ./scripts/clj -e '
 (require (quote [axiom.store :as store]) (quote [axiom.ledger :as ledger]) (quote [axiom.contract :as contract]))
 (defn load-scenario [name]
@@ -510,3 +512,31 @@ test "$(grep -o ':event/id "policy-approve-[0-9a-f]*"' "$gate_replay_out" | sort
   || { printf 'replay: expected 2 distinct policy-approved governance events\\n' >&2; exit 1; }
 printf 'replay: both policy approvals recorded (expected)\\n'
 printf '0005 gates: all green, no network touched\\n'
+
+# Spec 0007 Common Lisp (SBCL) meta-harness gates:
+./scripts/sbcl --script cl/test/run-tests.lisp
+./scripts/axiom lang-spec --format json | grep -q '"axiom-axl"' \
+  || { printf 'lang-spec: expected axiom-axl JSON catalog\n' >&2; exit 1; }
+for pair in dist-consensus-allow:0 dist-consensus-split-brain-deny:2 dist-consensus-missing-trace-defer:3; do
+  name=${pair%:*}
+  expected=${pair#*:}
+  actual=0
+  ./scripts/axiom evaluate --input "examples/synthetic-meta-harness/$name.axl" >/dev/null || actual=$?
+  if test "$actual" -ne "$expected"; then
+    printf 'cl evaluate %s: expected exit %s, got %s\n' "$name" "$expected" "$actual" >&2
+    exit 1
+  fi
+  printf 'cl evaluate %s: exit %s (expected)\n' "$name" "$actual"
+done
+./scripts/axiom lower-v1 --input examples/synthetic-meta-harness/v1-lowered-allow.axl > "$cl_lowered"
+./scripts/clj -m axiom.cli evaluate --input "$cl_lowered" \
+  | grep -q 'sha256:070bc167500b6b1300e3c15022b845b8b5ed2926bd9d4de3e8d70d4670ef50a2' \
+  || { printf 'lower-v1: expected Clojure evaluator decision/id match\n' >&2; exit 1; }
+printf 'lower-v1: Clojure evaluator parity verified\n'
+./scripts/axiom query --input examples/synthetic-meta-harness/dist-consensus-split-brain-deny.axl \
+  --goal '[:two-leaders 7]' --format json >/dev/null
+./scripts/axiom scaffold --template distributed-systems --project-id synth-scaffold-1 > "$cl_scaffold"
+./scripts/axiom validate --input "$cl_scaffold" >/dev/null
+test -z "$(git diff main -- src/axiom/)" \
+  || { printf 'oracle invariant violated: src/axiom/ modified relative to main\n' >&2; exit 1; }
+printf '0007 gates: Common Lisp binary, meta-harness, and parity checks green\n'

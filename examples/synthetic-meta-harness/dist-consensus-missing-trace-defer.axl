@@ -1,0 +1,31 @@
+;;; Synthetic distributed consensus meta-harness expecting :defer (exit 3).
+;;; Missing :nemesis/fault-log observation triggers open-world vacuous-truth
+;;; protection (:missing-domain-observations) rather than falsely passing.
+
+(defharness "synth-consensus-missing-trace-defer"
+  :specs [(defspec "spec-consensus" "r1" :verified)]
+  :required-observations #{:sim/cluster-trace :nemesis/fault-log}
+  :obligations
+  [(defobligation "ob-no-split-brain" :trace-invariant
+     :invariant :no-split-brain)]
+  :rules
+  [(defrule same-epoch-conflict [:two-leaders ?epoch] :-
+     [:elected ?epoch ?node-a]
+     [:elected ?epoch ?node-b]
+     [:not= ?node-a ?node-b])]
+  :invariants
+  [(definvariant no-split-brain
+     [:forall [?epoch :election-epoch]
+       (not [:two-leaders ?epoch])]
+     :severity :deny)]
+  :tasks
+  [(deftask "t-consensus"
+     :spec "spec-consensus"
+     :scope #{"src/"}
+     :obligations #{"ob-no-split-brain"})]
+  :events
+  [{:id "ev-obs-trace-only"
+    :type :observation-recorded
+    :payload {:kind :sim/cluster-trace
+              :complete? true
+              :facts []}}])
