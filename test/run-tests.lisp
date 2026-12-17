@@ -1,0 +1,14 @@
+;;;; Master Common Lisp test runner for Axiom (Specs 0001-0008).
+
+(let* ((this-dir (make-pathname :name nil :type nil :defaults *load-truename*)))
+  (dolist (file '("test-helper.lisp"
+                  "spec-0001-kernel-test.lisp"
+                  "spec-0002-ledger-store-test.lisp"
+                  "spec-0003-observations-test.lisp"
+                  "spec-0004-github-test.lisp"
+                  "spec-0005-gate-test.lisp"
+                  "spec-0006-execution-test.lisp"
+                  "spec-0007-meta-harness-test.lisp"))
+    (load (merge-pathnames file this-dir) :verbose nil :print nil)))
+
+(axiom.test:run-all-tests)

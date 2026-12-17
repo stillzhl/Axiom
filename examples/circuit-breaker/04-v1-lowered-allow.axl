@@ -1,6 +1,6 @@
 ;;; Stage 4: Spec-0001 v1 scenario lowered cleanly from .axl via `axiom lower-v1`.
-;;; Verifies identical evaluation between Common Lisp (./scripts/axiom) and
-;;; reference Clojure (./scripts/clj -m axiom.cli) over circuit-breaker scope.
+;;; Evaluates cleanly under the Spec-0001 v1 kernel (`./scripts/axiom evaluate`)
+;;; over circuit-breaker scope.
 
 (let [contract
       {:schema/version 1

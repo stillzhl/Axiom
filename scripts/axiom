@@ -8,8 +8,8 @@ needs_build() {
   if [ ! -x "$BIN" ]; then
     return 0
   fi
-  if [ "$ROOT/cl/build.lisp" -nt "$BIN" ] || \
-     [ "$ROOT/cl/stdlib/prelude.axl" -nt "$BIN" ] || \
+  if [ "$ROOT/build.lisp" -nt "$BIN" ] || \
+     [ "$ROOT/stdlib/prelude.axl" -nt "$BIN" ] || \
      [ "$ROOT/resources/axiom/run-registry.edn" -nt "$BIN" ]; then
     return 0
   fi
@@ -17,7 +17,7 @@ needs_build() {
     if [ "$f" -nt "$BIN" ]; then
       return 0
     fi
-  done < <(find "$ROOT/cl/src" -name '*.lisp' -print0)
+  done < <(find "$ROOT/src" -name '*.lisp' -print0)
   return 1
 }
 
@@ -28,7 +28,7 @@ if needs_build; then
   if needs_build; then
     TMP_BIN="$OUT_DIR/axiom.tmp.$$"
     rm -f "$TMP_BIN"
-    AXIOM_ROOT="$ROOT" "$ROOT/scripts/sbcl" --script "$ROOT/cl/build.lisp" "$TMP_BIN" >&2
+    AXIOM_ROOT="$ROOT" "$ROOT/scripts/sbcl" --script "$ROOT/build.lisp" "$TMP_BIN" >&2
     mv -f "$TMP_BIN" "$BIN"
     chmod +x "$BIN"
   fi

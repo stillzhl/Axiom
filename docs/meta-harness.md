@@ -1,26 +1,26 @@
 # Axiom `.axl` Meta-Harness Language & Native Common Lisp Runtime
 
-Axiom Spec `0007` adds a **Java-free standalone native executable** compiled with
-SBCL (`.cache/cl-out/bin/axiom`, zero JVM / zero Quicklisp dependencies) and
-the homoiconic **`.axl` symbolic meta-harness DSL**. Coding agents can author
-project-specific verification harnesses declaratively in `.axl`—capturing
+Axiom runs as a **Java-free standalone native executable** compiled with SBCL
+(`.cache/cl-out/bin/axiom`, zero JVM / zero Quicklisp dependencies) and
+provides the homoiconic **`.axl` symbolic meta-harness DSL**. Coding agents can
+author project-specific verification harnesses declaratively in `.axl`—capturing
 specifications, required runtime/simulation observations, stratified Horn-clause
 invariants, and fault-injection matrices—without ever evaluating arbitrary host
 code as policy.
 
 ## Architecture & Pure-Core Boundary
 
-The Common Lisp runtime strictly mirrors Axiom's trust split:
+The Common Lisp runtime strictly enforces Axiom's trust split:
 
-- **Pure core (`cl/src/*.lisp`, `:cl` only, zero I/O or host `eval`)**:
+- **Pure core (`src/*.lisp`, `:cl` only, zero I/O or host `eval`)**:
   - `value.lisp`, `canonical.lisp`, `reader.lisp`: immutable tagged AST structs
     (keeping `nil`, `false`, `[]`, `()`, `#{}`, and `{}` disjoint), FIPS 180-4
     SHA-256, Canonical v1 encoding with UTF-16 code-unit set/map sorting, and
     strict bounded EDN/AXL readers (`*read-eval* nil` everywhere; character
     literals and non-set `#` dispatches rejected).
   - `kernel-v1.lisp`: Spec `0001` evaluator (`validate`, `evaluate`, `status`,
-    `next`, `explain`) matching Clojure `:decision/id` byte-for-byte.
-  - `axl.lisp` + embedded `cl/stdlib/prelude.axl`: step-bounded pure Lisp
+    `next`, `explain`) producing canonical deterministic `:decision/id` hashes.
+  - `axl.lisp` + embedded `stdlib/prelude.axl`: step-bounded pure Lisp
     interpreter & hygienic macroexpander (`max-steps = 100000`,
     `max-macro-depth = 64`, `max-call-depth = 64`, `max-eval-depth = 512`)
     lowering modules strictly to Canonical v1 data (`check-strict-data!`).
@@ -30,8 +30,9 @@ The Common Lisp runtime strictly mirrors Axiom's trust split:
     Spec-0001 lowering, templates (`scaffold`), and machine-readable catalog
     (`lang-spec`).
   - `git.lisp`, `runner.lisp`, `github.lisp`, `policy.lisp`, `capability.lisp`,
-    `gate.lisp`, `ledger.lisp`, `execute.lisp`: pure Spec `0002`–`0006` ports.
-- **Explicit adapters & CLI (`cl/src/adapters/*.lisp`, `supervisor.lisp`, `cli.lisp`)**:
+    `gate.lisp`, `ledger.lisp`, `execute.lisp`: pure Spec `0002`–`0006` kernel
+    modules.
+- **Explicit adapters & CLI (`src/adapters/*.lisp`, `src/supervisor.lisp`, `src/cli.lisp`)**:
   - Symlink-safe filesystem primitives (`lstat`/`readlink`), bounded dual-stream
     subprocesses with `SIGKILL` deadlines, thin `sb-alien` FFI bindings to
     `libsqlite3.so.0` (WAL + `BEGIN IMMEDIATE` leases/outbox + forward schema
@@ -59,7 +60,7 @@ Introspect the live schema, forms, and bounds directly from the binary:
   `map`, `filter`, `reduce`, `some`, `every?`, `str`, `subs`, `starts-with?`,
   `ends-with?`, `name`, `namespace`, `keyword`, `symbol`, `sha256`.
 
-### Standard Meta-Harness DSL (`cl/stdlib/prelude.axl`)
+### Standard Meta-Harness DSL (`stdlib/prelude.axl`)
 
 - `(defspec id revision status & kvs)` — declares a versioned specification
   unit (`:verified`, `:draft`, etc.).
@@ -128,9 +129,9 @@ Introspect the live schema, forms, and bounds directly from the binary:
 ./scripts/axiom query --input examples/synthetic-meta-harness/dist-consensus-split-brain-deny.axl \
   --goal '[:two-leaders 7]' --format json
 
-# 6. Lower an .axl module to Spec-0001 v1 EDN and verify identical evaluation in Clojure
+# 6. Lower an .axl module to Spec-0001 v1 EDN and evaluate it with the v1 kernel
 ./scripts/axiom lower-v1 --input examples/synthetic-meta-harness/v1-lowered-allow.axl > lowered.edn
-./scripts/clj -m axiom.cli evaluate --input lowered.edn
+./scripts/axiom evaluate --input lowered.edn
 ```
 
 ## End-to-End Example: Circuit Breaker (`examples/circuit-breaker/`)
