@@ -42,3 +42,12 @@ Axiom cleanly separates a **pure, immutable Common Lisp core** from **explicit O
 - Candidate code/proposals never execute directly inside Axiom (`evaluate-proposal` runs lexical + capability + prompt-escape checks on data only).
 - Worker subprocesses scrub inherited and custom environments against `credential-env-pattern`, confine working directories via lexical worktree checks, and cross-check file byte digests (`:content-digest-mismatch`) after execution.
 - GitHub adapter uses a single GET-only construction site (zero redirects via `curl` without `--location`) and rejects unauthenticated claims or forged `:trust/remote-ci`.
+
+## Circuit Breaker Showcase (`examples/circuit-breaker/`, Amendment A1)
+
+To demonstrate end-to-end agentic harness development in `.axl` without JVM dependencies:
+
+- **Project-Specific Domain Macro (`defcb-harness`)**: Defined directly inside `.axl` modules using quasiquote/unquote parameterizing `:cooldown-ms`, `:max-half-open-probes`, `:min-sim-seeds`, and `:min-prop-seeds`.
+- **3-Task Topological DAG**: `"t-1-state-machine"` -> `"t-2-half-open-guard"` -> `"t-3-fault-campaign"`, surfaced through `./scripts/axiom next` and `./scripts/axiom status`.
+- **Stratified $K_3$ Logic & Trace Invariants**: Five Horn rules (`:leaked-open-call`, `:premature-half-open`, `:half-open-stampede`, `:missed-retrip`, `:full-recovery-proved`), four `:forall` trace invariants (`:no-open-leak`, `:cooldown-honored`, `:single-flight-probe`, `:retrip-on-probe-fail`), and a `deffault-matrix` campaign (`:timeout-burst`, `:intermittent-503`).
+- **Executable Reference & Walkthrough**: Dependency-free Python 3.12 `CircuitBreaker` state machine + deterministic simulator (`examples/circuit-breaker/src/circuit_breaker.py`) exercised by `examples/circuit-breaker/run-walkthrough.sh` through bootstrap `:defer`, buggy counterexample `:deny` + `query`, verified `:allow`, `lower-v1`, and supervised `run-task --adapter process`.

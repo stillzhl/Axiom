@@ -1,0 +1,127 @@
+;;; Stage 2: Buggy HALF_OPEN circuit breaker trace expecting :deny (exit 2).
+;;; Task t-1-state-machine is satisfied (no open leak, cooldown >= 5000 ms),
+;;; but concurrent probes stampede ("win-2", 3 > 1) and a failed probe
+;;; remains in :half-open ("ptx-2") instead of re-tripping to :open.
+
+(defmacro defcb-harness [project-id cfg events]
+  (let [cooldown-ms (get cfg :cooldown-ms 5000)
+        max-probes (get cfg :max-half-open-probes 1)
+        min-sim (get cfg :min-sim-seeds 100)
+        min-prop (get cfg :min-prop-seeds 50)]
+    `(defharness ~project-id
+       :specs [(defspec "spec-cb-core" "r1" :verified)
+               (defspec "spec-cb-resilience" "r1" :verified)]
+       :required-observations #{:cb/state-trace :cb/fault-log}
+       :obligations
+       (into [(defobligation "ob-unit-transitions" :test-suite
+                :suite "cb-unit"
+                :profile "transitions")
+              (defobligation "ob-no-open-leak" :trace-invariant
+                :invariant :no-open-leak)
+              (defobligation "ob-cooldown-honored" :trace-invariant
+                :invariant :cooldown-honored)
+              (defobligation "ob-single-flight-probe" :trace-invariant
+                :invariant :single-flight-probe)
+              (defobligation "ob-retrip-on-probe-fail" :trace-invariant
+                :invariant :retrip-on-probe-fail)
+              (defobligation "ob-recovery-proved" :horn-goal
+                :goal [:full-recovery-proved "cycle-1"])
+              (defobligation "ob-sim-campaign" :simulation
+                :suite "cb-sim"
+                :profile "deterministic"
+                :min-seeds ~min-sim)
+              (defobligation "ob-prop-monotonic" :property
+                :suite "cb-prop"
+                :profile "randomized"
+                :min-seeds ~min-prop)]
+             (deffault-matrix "fm-downstream"
+               {:faults [:timeout-burst :intermittent-503]
+                :topologies [:concurrent-pool]
+                :durations [30]
+                :suite "cb-nemesis"
+                :profile "resilience"}))
+       :rules
+       [(defrule open-leak [:leaked-open-call ?cid] :-
+          [:call-event ?cid :open :forwarded])
+        (defrule early-half-open [:premature-half-open ?tx] :-
+          [:cooldown-transition ?tx ?elapsed]
+          [:< ?elapsed ~cooldown-ms])
+        (defrule probe-stampede [:half-open-stampede ?win] :-
+          [:half-open-window ?win ?in-flight]
+          [:> ?in-flight ~max-probes])
+        (defrule failed-probe-no-retrip [:missed-retrip ?ptx] :-
+          [:probe-outcome ?ptx :failure ?to-state]
+          [:not= ?to-state :open])
+        (defrule recovery-cycle-ok [:full-recovery-proved ?cycle] :-
+          [:cb/state-trace ?cycle ?cid ?tx ?win ?ptx]
+          (not [:leaked-open-call ?cid])
+          (not [:premature-half-open ?tx])
+          (not [:half-open-stampede ?win])
+          (not [:missed-retrip ?ptx]))]
+       :invariants
+       [(definvariant no-open-leak
+          [:forall [?cid :call-id]
+            (not [:leaked-open-call ?cid])]
+          :severity :deny)
+        (definvariant cooldown-honored
+          [:forall [?tx :cooldown-tx]
+            (not [:premature-half-open ?tx])]
+          :severity :deny)
+        (definvariant single-flight-probe
+          [:forall [?win :probe-window]
+            (not [:half-open-stampede ?win])]
+          :severity :deny)
+        (definvariant retrip-on-probe-fail
+          [:forall [?ptx :probe-tx]
+            (not [:missed-retrip ?ptx])]
+          :severity :deny)]
+       :tasks
+       [(deftask "t-1-state-machine"
+          :spec "spec-cb-core"
+          :scope #{"examples/circuit-breaker/src/"}
+          :obligations #{"ob-unit-transitions" "ob-no-open-leak" "ob-cooldown-honored"})
+        (deftask "t-2-half-open-guard"
+          :spec "spec-cb-core"
+          :depends-on #{"t-1-state-machine"}
+          :scope #{"examples/circuit-breaker/src/"}
+          :obligations #{"ob-single-flight-probe" "ob-retrip-on-probe-fail" "ob-recovery-proved"})
+        (deftask "t-3-fault-campaign"
+          :spec "spec-cb-resilience"
+          :depends-on #{"t-2-half-open-guard"}
+          :scope #{"examples/circuit-breaker/src/"}
+          :obligations #{"ob-sim-campaign" "ob-prop-monotonic" "fm-downstream-0" "fm-downstream-1"})]
+       :events ~events)))
+
+(defcb-harness "cb-buggy-half-open-deny"
+  {:cooldown-ms 5000
+   :max-half-open-probes 1
+   :min-sim-seeds 250
+   :min-prop-seeds 120}
+  [{:id "ev-claim-ready"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:full-recovery-proved "cycle-1"]}}
+   {:id "ev-unit-ok"
+    :type :evidence-recorded
+    :payload {:obligation "ob-unit-transitions"
+              :passed? true
+              :fresh? true
+              :contract-digest :auto}}
+   {:id "ev-obs-trace-buggy"
+    :type :observation-recorded
+    :payload {:kind :cb/state-trace
+              :complete? true
+              :facts [[:call-id "c-open-1"]
+                      [:call-event "c-open-1" :open :rejected]
+                      [:cooldown-tx "tx-1"]
+                      [:cooldown-transition "tx-1" 5200]
+                      [:probe-window "win-2"]
+                      [:half-open-window "win-2" 3]
+                      [:probe-tx "ptx-2"]
+                      [:probe-outcome "ptx-2" :failure :half-open]
+                      [:cb/state-trace "cycle-1" "c-open-1" "tx-1" "win-2" "ptx-2"]]}}
+   {:id "ev-obs-fault-empty"
+    :type :observation-recorded
+    :payload {:kind :cb/fault-log
+              :complete? true
+              :facts [[:campaign-pending]]}}])

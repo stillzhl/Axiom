@@ -79,11 +79,14 @@ On Linux with `sbcl` (`libsqlite3`, `git`, `curl`, no Quicklisp or JVM needed):
 into a standalone ELF binary (`.cache/cl-out/bin/axiom`) providing full
 Spec `0001`–`0006` CLI/SQLite parity with Clojure plus the step-bounded `.axl`
 meta-harness Lisp, stratified Kleene $K_3$ Datalog solver, fault matrices, and
-Spec-0001 lowering (`lower-v1`). See [Meta-Harness guide](docs/meta-harness.md)
-and [Spec 0007](specs/0007-cl-meta-harness/requirements.md).
+Spec-0001 lowering (`lower-v1`). Try the end-to-end
+[Circuit Breaker showcase](examples/circuit-breaker/README.md) via
+`./examples/circuit-breaker/run-walkthrough.sh`, or read
+[Meta-Harness guide](docs/meta-harness.md) and
+[Spec 0007](specs/0007-cl-meta-harness/requirements.md).
 
 - [Roadmap](docs/roadmap.md) and [self-hosting gates](docs/self-hosting.md)
-- [Meta-Harness `.axl` DSL](docs/meta-harness.md) and [Clojure self-hosting proof](docs/self-hosting/spec-0007-cl-governance.md)
+- [Meta-Harness `.axl` DSL](docs/meta-harness.md), [Circuit Breaker showcase](examples/circuit-breaker/README.md), and [Clojure self-hosting proof](docs/self-hosting/spec-0007-cl-governance.md)
 - [Architecture](docs/architecture.md) and [offline protocol](docs/protocol.md)
 - [Initial implementation spec](specs/0001-offline-kernel/requirements.md)
 - [Full proposed design](docs/design-plan.md)

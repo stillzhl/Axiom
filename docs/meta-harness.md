@@ -48,7 +48,7 @@ Introspect the live schema, forms, and bounds directly from the binary:
 
 ### Bounded Interpreter Forms & Pure Builtins
 
-- **Special forms**: `quote`, `quasiquote` (with `,expr` unquote and `,@expr`
+- **Special forms**: `quote`, `quasiquote` (with `~expr` unquote and `~@expr`
   unquote-splicing), `if`, `do`, `let`, `fn`, `def`, `defmacro`, `cond`, `and`,
   `or`, `when`, `case`.
 - **Pure builtins**: `+`, `-`, `*`, `=`, `not=`, `<`, `<=`, `>`, `>=`, `not`,
@@ -132,3 +132,18 @@ Introspect the live schema, forms, and bounds directly from the binary:
 ./scripts/axiom lower-v1 --input examples/synthetic-meta-harness/v1-lowered-allow.axl > lowered.edn
 ./scripts/clj -m axiom.cli evaluate --input lowered.edn
 ```
+
+## End-to-End Example: Circuit Breaker (`examples/circuit-breaker/`)
+
+For a complete, runnable project walkthrough showing how coding agents pair
+custom domain macros (`defcb-harness`), task DAG planning (`next`), symbolic
+trace debugging (`query` over $K_3$ counterexamples), verified admission,
+Spec-0001 lowering (`lower-v1`), and supervised worker execution
+(`run-task --adapter process`), run:
+
+```sh
+./examples/circuit-breaker/run-walkthrough.sh
+```
+
+See [examples/circuit-breaker/README.md](../examples/circuit-breaker/README.md)
+for details of each stage and `src/circuit_breaker.py`.

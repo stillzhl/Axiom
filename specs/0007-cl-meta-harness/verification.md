@@ -39,8 +39,17 @@ Implementation followed `specs/0001-offline-kernel/requirements.md` and `specs/0
   - `docs/self-hosting/spec-0007-cl-governance.md` byte content digest: `"sha256:4afab06b9a691b35a7c31cc5f098498a157d85bfef5ac10a3a05360d0a04d2ed"`
   - `:pr/published`: `true`, `:pr/reference`: `"synth-pr-6b6611b4"`
 
+## Amendment A1 — Circuit Breaker Showcase (`examples/circuit-breaker/`)
+
+- Walkthrough script (`./examples/circuit-breaker/run-walkthrough.sh`): exit `0` across all 5 stages:
+  - Stage 1 (`01-bootstrap-defer.axl`): exit `3` (`:verdict :defer`), claim `"ev-claim-ready"` quarantined, `"t-1-state-machine"` eligible in `next`.
+  - Stage 2 (`02-buggy-half-open-deny.axl`): exit `2` (`:verdict :deny`), `query --goal '[:half-open-stampede ?win]'` -> `"win-2"`, `query --goal '[:missed-retrip ?ptx]'` -> `"ptx-2"`.
+  - Stage 3 (`src/circuit_breaker.py --self-test` & `03-verified-allow.axl`): `circuit-breaker self-test OK (unit, sim=250 seeds, prop=120 seeds, fault-matrix=2 campaigns)`, `evaluate` exit `0` (`:verdict :allow`, `:decision/id "sha256:0aa00225ec7c42c7bed0a2cc6c4b0ddf330ee8e63bd8499eccdc2194abefbebd"`), `explain` verified.
+  - Stage 4 (`04-v1-lowered-allow.axl`): `lower-v1` evaluated identically by native `./scripts/axiom evaluate` and `./scripts/clj -m axiom.cli evaluate` (`exit 0`, `:decision/id "sha256:0d780575206d8255f508c8435c17fa8712810bdc9c4f9b522a8be644e5a648cd"`).
+  - Stage 5 (`axiom run-task --task ... --adapter process`): exit `0`, `:task/id "cb-supervised-verify-1"`, `:task/status :completed`, `:patch/digest "sha256:dbbce107f254a6ac051de94ac46f179cfe8765ca1a80b01f6bdb8f89cae16004"`, `:pr/published true`.
+
 ## Boundary & Hygiene Checks
 
 - `git diff main -- src/axiom/`: empty (Clojure reference untouched).
-- Consumer-neutral scan across all Spec 0007 deliverables (`cl/`, `examples/synthetic-meta-harness/`, `test/axiom/cl_parity_test.clj`, `docs/meta-harness.md`, `docs/roadmap.md`, `docs/self-hosting/spec-0007-cl-governance.md`, `specs/0007-cl-meta-harness/`, `README.md`, `scripts/`): `0` matches.
-- `./scripts/check` & `git diff --check`: exit `0` across all Specs `0001`–`0007` gates (`Ran 320 tests containing 3017 assertions. 0 failures, 0 errors.` + `CL Test Summary: 11 passed, 0 failed`).
+- Consumer-neutral scan across all Spec 0007 deliverables (`cl/`, `examples/synthetic-meta-harness/`, `examples/circuit-breaker/`, `test/axiom/cl_parity_test.clj`, `docs/meta-harness.md`, `docs/roadmap.md`, `docs/self-hosting/spec-0007-cl-governance.md`, `specs/0007-cl-meta-harness/`, `README.md`, `scripts/`): `0` matches.
+- `./scripts/check` & `git diff --check`: exit `0` across all Specs `0001`–`0007` gates (`Ran 320 tests containing 3017 assertions. 0 failures, 0 errors.` + `CL Test Summary: 11 passed, 0 failed` + `circuit-breaker showcase: walkthrough & lower-v1 parity verified`).

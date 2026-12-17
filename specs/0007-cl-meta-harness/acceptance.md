@@ -28,5 +28,11 @@ All gates must pass cleanly in `/home/antigravity/stillzhl/Axiom`:
    - `./scripts/sbcl --script cl/test/run-tests.lisp` -> exit `0`.
    - `./scripts/check` -> exit `0` with `0 failures, 0 errors` (including `axiom.cl-parity-test`).
    - `git diff main -- src/axiom/` -> empty.
-   - Consumer-neutral repository scan across all Spec 0007 deliverables (`cl/`, `examples/synthetic-meta-harness/`, `test/`, `docs/`, `specs/0007-cl-meta-harness/`) -> `0` matches.
+   - Consumer-neutral repository scan across all Spec 0007 deliverables (`cl/`, `examples/synthetic-meta-harness/`, `examples/circuit-breaker/`, `test/`, `docs/`, `specs/0007-cl-meta-harness/`) -> `0` matches.
    - `git diff --check` -> exit `0`.
+6. **Circuit Breaker Meta-Harness Showcase (`examples/circuit-breaker/`)**:
+   - `./scripts/axiom evaluate` on `01-bootstrap-defer.axl` (`3`), `02-buggy-half-open-deny.axl` (`2`), and `03-verified-allow.axl` (`0`).
+   - `./scripts/axiom next --input examples/circuit-breaker/01-bootstrap-defer.axl` -> exit `0` (`"t-1-state-machine"` eligible, `"t-2-half-open-guard"` and `"t-3-fault-campaign"` waiting).
+   - `./scripts/axiom query --input examples/circuit-breaker/02-buggy-half-open-deny.axl --goal '[:half-open-stampede ?win]' --format json` -> exit `0` (`"win-2"` derived).
+   - `./scripts/axiom lower-v1 --input examples/circuit-breaker/04-v1-lowered-allow.axl` evaluated by `./scripts/clj -m axiom.cli evaluate` -> exit `0` (`:result :allow`, matching CL `:decision/id`).
+   - `./examples/circuit-breaker/run-walkthrough.sh` -> exit `0`.

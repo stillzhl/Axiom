@@ -537,6 +537,13 @@ printf 'lower-v1: Clojure evaluator parity verified\n'
   --goal '[:two-leaders 7]' --format json >/dev/null
 ./scripts/axiom scaffold --template distributed-systems --project-id synth-scaffold-1 > "$cl_scaffold"
 ./scripts/axiom validate --input "$cl_scaffold" >/dev/null
+./examples/circuit-breaker/run-walkthrough.sh >/dev/null
+./scripts/axiom lower-v1 --input examples/circuit-breaker/04-v1-lowered-allow.axl > "$cl_lowered"
+cb_cl_dec=$(./scripts/axiom evaluate --input "$cl_lowered" | grep -o ':decision/id "[^"]*"' | head -1)
+cb_clj_dec=$(./scripts/clj -m axiom.cli evaluate --input "$cl_lowered" | grep -o ':decision/id "[^"]*"' | head -1)
+test -n "$cb_cl_dec" && test "$cb_cl_dec" = "$cb_clj_dec" \
+  || { printf 'circuit-breaker lower-v1 parity mismatch: cl=%s clj=%s\n' "$cb_cl_dec" "$cb_clj_dec" >&2; exit 1; }
+printf 'circuit-breaker showcase: walkthrough & lower-v1 parity verified\n'
 test -z "$(git diff main -- src/axiom/)" \
   || { printf 'oracle invariant violated: src/axiom/ modified relative to main\n' >&2; exit 1; }
 printf '0007 gates: Common Lisp binary, meta-harness, and parity checks green\n'

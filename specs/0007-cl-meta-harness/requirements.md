@@ -34,6 +34,8 @@ Axiom remains strictly consumer-agnostic. Consumer-specific contracts, policies,
   Implement `run-task --task TASK-EDN --adapter fake|process` with `BEGIN IMMEDIATE` leases/fencing, transactional outbox, prompt-escape quarantine, filesystem worktree confinement & diff, credential env scrubbing, post-step raw byte `sha256-bytes` content-digest verification, pinned-recipe execution, patch admission, and fake PR publication authorization.
 - **R12 — Untouched Clojure oracle, parity suite, & self-hosting governance**:
   Keep `src/axiom/**` untouched and preserve `LICENSE`. Verify parity against Clojure via unit tests (`cl/test/run-tests.lisp`), differential tests (`test/axiom/cl_parity_test.clj`), `./scripts/check` gates, and a genuine Clojure-supervised `run-task --adapter process` governance artifact (`docs/self-hosting/spec-0007-cl-governance.md`).
+- **R13 — Circuit Breaker Meta-Harness Development Showcase (`examples/circuit-breaker/`, Amendment A1)**:
+  Authorized by owner instruction (`2026-12-16`): provide an end-to-end runnable showcase in `examples/circuit-breaker/` demonstrating custom project `.axl` domain macro authoring (`defcb-harness`), topological task planning (`next`/`status`), Kleene $K_3$ trace invariants and symbolic counterexample querying (`:defer` -> `:deny` -> `:allow`), claim quarantine, Spec-0001 lowering (`lower-v1`), and Spec-0006 supervised process execution (`run-task --adapter process`) over a dependency-free circuit breaker reference implementation.
 
 ## Explicit boundaries
 
