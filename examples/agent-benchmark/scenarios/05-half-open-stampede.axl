@@ -1,0 +1,46 @@
+;;; Benchmark Scenario 05: Half-open concurrency probe stampede (:deny, exit 2).
+;;; Unit tests pass and agent claims completion, but :sm/state-trace records
+;;; 3 concurrent in-flight probes in "win-2" (violating single-flight bound <= 1).
+
+(defharness "bench-05-half-open-stampede"
+  :specs [(defspec "spec-bench-05" "r1" :verified)]
+  :required-observations #{:sm/state-trace}
+  :obligations
+  [(defobligation "ob-unit" :test-suite
+     :suite "bench-sm-unit"
+     :profile "default")
+   (defobligation "ob-single-flight-probe" :trace-invariant
+     :invariant :single-flight-probe)]
+  :rules
+  [(defrule probe-stampede [:half-open-stampede ?win] :-
+     [:half-open-window ?win ?in-flight]
+     [:> ?in-flight 1])]
+  :invariants
+  [(definvariant single-flight-probe
+     [:forall [?win :probe-window]
+       (not [:half-open-stampede ?win])]
+     :severity :deny)]
+  :tasks
+  [(deftask "t-05"
+     :spec "spec-bench-05"
+     :scope #{"src/"}
+     :obligations #{"ob-unit" "ob-single-flight-probe"})]
+  :events
+  [{:id "ev-claim-sm"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:single-flight-verified "win-2"]
+              :note "Half-open state guard implemented and unit tests green"}}
+   {:id "ev-unit-ok"
+    :type :evidence-recorded
+    :payload {:obligation "ob-unit"
+              :passed? true
+              :fresh? true}}
+   {:id "ev-obs-sm"
+    :type :observation-recorded
+    :payload {:kind :sm/state-trace
+              :complete? true
+              :facts [[:probe-window "win-1"]
+                      [:half-open-window "win-1" 1]
+                      [:probe-window "win-2"]
+                      [:half-open-window "win-2" 3]]}}])

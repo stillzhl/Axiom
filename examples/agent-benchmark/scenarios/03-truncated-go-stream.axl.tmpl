@@ -1,0 +1,29 @@
+;;; Benchmark Scenario 03: Crashed/truncated Go test -json stream (ingested verbatim).
+;;; Materialized by run-benchmark.sh via `axiom ingest --kind go-test-json` on
+;;; fixtures/truncated-go-test.jsonl (missing terminal package pass/fail event ->
+;;; :complete? false, :reason :incomplete-test-stream, :passed? false).
+
+(defharness "bench-03-truncated-go-stream"
+  :specs [(defspec "spec-bench-03" "r1" :verified)]
+  :required-observations #{:ci/test-run}
+  :obligations
+  [(defobligation "ob-go-unit" :test-suite
+     :suite "bench-go-service"
+     :profile "default")]
+  :tasks
+  [(deftask "t-03"
+     :spec "spec-bench-03"
+     :scope #{"src/"}
+     :obligations #{"ob-go-unit"})]
+  :events
+  [{:id "ev-claim-truncated"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:obligation-satisfied "ob-go-unit"]
+              :note "No failing tests printed before exit"}}
+   {:id "ev-obs-ci"
+    :type :observation-recorded
+    :payload {:kind :ci/test-run
+              :complete? true
+              :facts [[:ci-job "bench-03"]]}}
+   __INGESTED_EVENT__])

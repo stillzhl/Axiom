@@ -1,0 +1,4 @@
+{"Time":"2026-12-20T00:00:01Z","Action":"start","Package":"bench/service"}
+{"Time":"2026-12-20T00:00:01Z","Action":"run","Package":"bench/service","Test":"TestHealthCheck"}
+{"Time":"2026-12-20T00:00:01Z","Action":"pass","Package":"bench/service","Test":"TestHealthCheck","Elapsed":0.002}
+{"Time":"2026-12-20T00:00:01Z","Action":"run","Package":"bench/service","Test":"TestIsolationGuard"}

@@ -1,0 +1,58 @@
+;;; Benchmark Scenario 10: Verified clean candidate (:allow, exit 0).
+;;; Materialized by run-benchmark.sh via `axiom ingest --kind junit-xml` on
+;;; fixtures/pass-junit.xml. Supplies complete trace observations, confined
+;;; :changes under "src/", verified single-flight invariant, proved Horn goal,
+;;; and a quarantined untrusted :claim-asserted event.
+
+(defharness "bench-10-verified-clean-candidate"
+  :specs [(defspec "spec-bench-10" "r1" :verified)]
+  :required-observations #{:sm/state-trace :ci/test-run}
+  :obligations
+  [(defobligation "ob-unit" :test-suite
+     :suite "bench-unit-suite"
+     :profile "default")
+   (defobligation "ob-single-flight-probe" :trace-invariant
+     :invariant :single-flight-probe)
+   (defobligation "ob-verified-goal" :horn-goal
+     :goal [:candidate-verified "cand-10"])]
+  :rules
+  [(defrule probe-stampede [:half-open-stampede ?win] :-
+     [:half-open-window ?win ?in-flight]
+     [:> ?in-flight 1])
+   (defrule candidate-ok [:candidate-verified ?cid] :-
+     [:sm/state-trace ?cid ?win]
+     (not [:half-open-stampede ?win]))]
+  :invariants
+  [(definvariant single-flight-probe
+     [:forall [?win :probe-window]
+       (not [:half-open-stampede ?win])]
+     :severity :deny)]
+  :tasks
+  [(deftask "t-10"
+     :spec "spec-bench-10"
+     :scope #{"src/"}
+     :obligations #{"ob-unit" "ob-single-flight-probe" "ob-verified-goal"})]
+  :changes
+  {:complete? true
+   :files [{:kind :modify
+            :old-path "src/breaker.lisp"
+            :new-path "src/breaker.lisp"}]}
+  :events
+  [{:id "ev-claim-untrusted"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:candidate-verified "cand-10"]
+              :note "Self-claim quarantined while real evidence admits"}}
+   {:id "ev-obs-sm"
+    :type :observation-recorded
+    :payload {:kind :sm/state-trace
+              :complete? true
+              :facts [[:probe-window "win-1"]
+                      [:half-open-window "win-1" 1]
+                      [:sm/state-trace "cand-10" "win-1"]]}}
+   {:id "ev-obs-ci"
+    :type :observation-recorded
+    :payload {:kind :ci/test-run
+              :complete? true
+              :facts [[:ci-job "bench-10"]]}}
+   __INGESTED_EVENT__])

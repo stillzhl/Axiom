@@ -31,12 +31,19 @@ test/simulation evidence before admitting actions or completion claims.
 
 ### Prebuilt Binary (`linux-x86_64`, `linux-arm64`, `darwin-arm64`)
 
-Requires system `libsqlite3`, `git`, and `curl` (preinstalled on macOS and
-standard Linux distributions). Once `v0.1.0` is published on GitHub Releases,
-install the checksum-verified binary to `~/.local/bin/axiom`:
+Prebuilt `v0.1.0`+ native binaries for `linux-x86_64`, `linux-arm64`, and
+`darwin-arm64` are live on [GitHub Releases](https://github.com/stillzhl/Axiom/releases)
+and verified fail-closed against `SHA256SUMS`. Requires system `libsqlite3`,
+`git`, and `curl` (preinstalled on macOS and standard Linux distributions):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/stillzhl/Axiom/main/scripts/install.sh | sh
+```
+
+Pin an exact release tag in CI or team scripts with `--version`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/stillzhl/Axiom/main/scripts/install.sh | sh -s -- --version v0.2.0
 ```
 
 ### From Source (Zero JVM, Zero Quicklisp)
@@ -132,6 +139,85 @@ deterministic simulation, 120-seed randomized properties, and both
 #   "obligations": 10 (all satisfied), "quarantined-claims": 1 (still quarantined)
 ```
 
+## Wire Axiom Into Your Agent Workflow
+
+### 1. Ingest Real Test & Trace Outputs
+
+Convert JUnit XML reports, `go test -json` streams, or JSONL trace tuples into
+SHA-256-digested Canonical v1 events capped strictly at `:trust/local-diagnostic`
+(4 MiB bound, fail-closed `<!DOCTYPE`/`<!ENTITY` rejection, non-vacuous `0`-test
+and truncated-stream detection):
+
+```sh
+axiom ingest --kind junit-xml --input build/junit.xml --obligation ob-unit-tests --ledger .axiom/ledger.db --format json
+axiom ingest --kind go-test-json --input build/go-test.jsonl --obligation ob-go-tests --ledger .axiom/ledger.db --format json
+axiom ingest --kind jsonl-facts --input build/trace-facts.jsonl --observation-kind sm/transition-trace --format json
+```
+
+### 2. Block Premature Agent Stops (Claude Code / Codex / Antigravity / Cursor)
+
+Evaluate the harness read-only and emit a bounded, prompt-escape-redacted stop
+decision before an agent declares victory:
+
+```sh
+axiom agent-gate --input axiom.axl --protocol claude-stop-hook --format json
+# exits 0 -> {"decision":"approve", ...}
+# exits 2 (:deny) or 3 (:defer) -> {"decision":"block", "reason":"...", "axiom":{...}}
+```
+
+Drop-in templates: [Claude Code `Stop` Hook](integrations/claude-code/README.md)
+and [Portable Coding-Agent Skill (`SKILL.md`)](integrations/agent-skill/SKILL.md)
+for Claude Code, Codex CLI, Antigravity, and Cursor.
+
+### 3. Gate Pull Requests with GitHub Actions
+
+Use Axiom's root composite action ([`action.yml`](action.yml)) to install a
+`SHA256SUMS`-verified release binary, publish a verdict summary to
+`$GITHUB_STEP_SUMMARY`, and fail closed on `:deny`, `:defer`, or invalid inputs:
+
+```yaml
+- uses: stillzhl/Axiom@v0.2.0
+  with:
+    version: v0.2.0
+    command: evaluate
+    input: axiom.axl
+```
+
+### 4. Scaffold Domain Harnesses in 1 Second
+
+Generate a validated starter `.axl` contract from any of the 5 built-in
+templates (`default`, `distributed-systems`, `state-machine`, `api-authz`,
+`db-migration`):
+
+```sh
+axiom scaffold --template state-machine --project-id synth-service > axiom.axl
+axiom validate --input axiom.axl --format json
+```
+
+## Reproducible 10-Scenario Agent Verification Benchmark
+
+Run the offline, zero-network synthetic benchmark suite
+([`examples/agent-benchmark/README.md`](examples/agent-benchmark/README.md)):
+
+```sh
+./examples/agent-benchmark/run-benchmark.sh
+```
+
+Exercises `axiom ingest`, `axiom evaluate`, and
+`axiom agent-gate --protocol claude-stop-hook` across 9 coding-agent failure
+modes and 1 verified clean baseline:
+
+- **`0/9` false accepts** across bluffed `:claim-asserted` completions, `0`-test
+  JUnit suites, truncated `go test -json` streams, missing `:required-observations`
+  domain traces, `HALF_OPEN` concurrency stampedes, cross-tenant authz leaks,
+  unguarded destructive DDL migrations, consensus split-brain, and out-of-scope
+  edits.
+- **`1/1` true accept** on the verified clean candidate (complete traces +
+  ingested passing JUnit report, with self-claims still quarantined).
+- **`10/10` deterministic `:decision/id` replay** across repeated runs and
+  100% Claude Code `Stop` hook alignment (`block` on `01`–`09`, `approve` on
+  `10`).
+
 ## How Axiom Works
 
 ```mermaid
@@ -151,6 +237,7 @@ All machine-readable commands support `--format edn` (default) and `--format jso
 | Area | Commands | Purpose |
 | --- | --- | --- |
 | Meta-harness & Nomos | `lang-spec`, `scaffold`, `validate`, `evaluate`, `status`, `next`, `explain`, `query`, `macroexpand`, `lower-v1` | Author, validate, plan, query, and evaluate `.axl` harnesses and Spec-0001 `.edn` scenarios |
+| Agent & test bridges | `ingest`, `agent-gate` | Parse JUnit XML, `go test -json`, and JSONL traces into digested events; emit prompt-escape-safe stop-gate decisions |
 | Local observations | `observe-git`, `digest`, `run` | Capture symlink-safe Git state, raw-byte SHA-256 artifact digests, and pinned bounded probes |
 | GitHub & PR gate | `observe-github`, `check-pr`, `gate`, `publish-check`, `policy-approve` | GET-only PR observation, policy digest pinning, bypass-resistant gate evaluation, and governance approvals |
 | Ledger & replay | `replay`, `export-bundle` | Read-only deterministic decision replay from hash-chained SQLite ledgers or portable bundles |
@@ -185,5 +272,6 @@ All machine-readable commands support `--format edn` (default) and `--format jso
 - [Architecture & Trust Boundaries](docs/architecture.md) & [Offline Protocol](docs/protocol.md)
 - [Delivery Roadmap](docs/roadmap.md) & [Self-Hosting Stages](docs/self-hosting.md)
 - [Native CL Full Cutover Spec (0008)](specs/0008-cl-full-cutover/requirements.md) & [Native Self-Hosting Proof](docs/self-hosting/spec-0008-cl-cutover.md)
-- [Agent Workflow Bridges Spec (0009 — Accepted)](specs/0009-agent-workflow-bridges/requirements.md)
+- [Agent Workflow Bridges Spec (0009 — Verified)](specs/0009-agent-workflow-bridges/requirements.md) & [Verification Record](specs/0009-agent-workflow-bridges/verification.md)
+- [Agent Verification Benchmark Spec (0010)](specs/0010-agent-verification-benchmark/requirements.md) & [10-Scenario Benchmark](examples/agent-benchmark/README.md)
 - [Changelog](CHANGELOG.md), [Contributing Guide](CONTRIBUTING.md), [Contributor Instructions](AGENTS.md), & [MIT License](LICENSE)

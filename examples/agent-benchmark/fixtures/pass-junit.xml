@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bench-unit-all" tests="3" failures="0" errors="0" skipped="0">
+  <testsuite name="bench-unit-suite" tests="3" failures="0" errors="0" skipped="0">
+    <testcase classname="bench.core" name="TestStateTransition" time="0.003"/>
+    <testcase classname="bench.core" name="TestSingleFlightProbe" time="0.005"/>
+    <testcase classname="bench.core" name="TestScopeConfinement" time="0.004"/>
+  </testsuite>
+</testsuites>

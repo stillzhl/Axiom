@@ -2,9 +2,75 @@
 
 All notable changes to Axiom are documented in this file.
 
-## [v0.1.0] — Unreleased (Prepared 2026-12-20)
+## [v0.2.0] — 2026-12-20
 
-First standalone native release built on the pure **Common Lisp (SBCL)**
+Developer and coding-agent workflow bridges (Spec `0009`) plus the reproducible
+10-scenario Agent Verification Benchmark (Spec `0010`), built on the pure
+Common Lisp native runtime with zero JVM and zero Quicklisp dependencies.
+
+### Added
+
+- **Pure Deterministic Test & Trace Ingestors (`src/ingest.lisp`, `axiom ingest`)**:
+  Pure `:cl`-only parsers (`--kind junit-xml|go-test-json|jsonl-facts`)
+  converting JUnit XML reports, `go test -json` streams, and declarative JSONL
+  trace tuples into Canonical v1 `:evidence-recorded` and
+  `:observation-recorded` events bound to raw-file `sha256-bytes` digests.
+  Enforces a `4 MiB` input cap, fail-closed XML `<!DOCTYPE`/`<!ENTITY`
+  rejection, non-vacuous handling of `0`-test suites and truncated streams
+  (`:passed? false`, `:result :inconclusive`), a strict `:trust/local-diagnostic`
+  ceiling, and optional `--ledger` persistence. `src/ingest.lisp` is protected
+  under `+kernel-paths+` and the pure-core static purity scan.
+- **Coding-Agent Stop-Gate & Integration Packs (`axiom agent-gate`, `integrations/`)**:
+  Deterministic, read-only stop-gate projection (`--protocol generic|claude-stop-hook`,
+  `--format json|edn`) with `prompt-escape-p` redaction
+  (`[redacted:prompt-escape]`), copyable Claude Code `Stop` hook
+  ([integrations/claude-code/README.md](integrations/claude-code/README.md),
+  `stop-hook.sh`, `settings.example.json`), and a portable coding-agent skill
+  ([integrations/agent-skill/SKILL.md](integrations/agent-skill/SKILL.md)) for
+  Claude Code, Codex CLI, Antigravity, and Cursor.
+- **Reusable Composite GitHub Action (`action.yml`)**:
+  Root composite GitHub Action that installs a version-pinned Axiom release
+  binary verified fail-closed against `SHA256SUMS` (rejecting blank or `latest`
+  pins), runs `validate`, `evaluate`, or `gate`, writes a deterministic
+  Markdown verdict table to `$GITHUB_STEP_SUMMARY`, exposes `verdict`,
+  `decision-id`, and `exit-code` outputs, and preserves Axiom's fail-closed
+  exit codes.
+- **Domain `.axl` Scaffold Templates (`axiom scaffold`, `axiom lang-spec`)**:
+  Added three consumer-neutral starter templates (`state-machine`, `api-authz`,
+  `db-migration`) alongside `default` and `distributed-systems`, cataloged in
+  `axiom lang-spec`.
+- **10-Scenario Reproducible Agent Verification Benchmark (`examples/agent-benchmark/`)**:
+  Self-contained, offline synthetic benchmark (`./examples/agent-benchmark/run-benchmark.sh`,
+  wired into `./scripts/check`) exercising `axiom ingest`, `axiom evaluate`,
+  and `axiom agent-gate --protocol claude-stop-hook` across 9 coding-agent
+  failure modes (bluffed claims, `0`-test JUnit suites, truncated
+  `go test -json` streams, missing domain traces, `HALF_OPEN` stampedes,
+  cross-tenant authz leaks, unsafe DDL migrations, consensus split-brain, and
+  out-of-scope edits) plus 1 verified clean candidate (`0/9` false accepts,
+  `1/1` true accept, `10/10` deterministic `:decision/id` replay).
+
+### Changed
+
+- **Cross-Platform POSIX Probe Portability & macOS CI Parity (`resources/axiom/run-registry.edn`, `.github/workflows/ci.yml`)**:
+  Normalized synthetic runner probe executables to `/usr/bin/true` and
+  `/usr/bin/false` for Ubuntu 24.04 and macOS 15 compatibility without altering
+  Spec `0001`–`0008` Canonical v1 decision digests, and added a `verify-macos`
+  (`macos-15`) CI job running the full Common Lisp test suite.
+
+### Verification Baseline
+
+- Full Common Lisp suite (`./scripts/sbcl --script test/run-tests.lisp`):
+  44 suites, 1,315 assertions, 0 failures (Specs `0001`–`0009`) passing on both
+  `ubuntu-24.04` and `macos-15` CI.
+- Spec `0009` verification recorded in
+  [specs/0009-agent-workflow-bridges/verification.md](specs/0009-agent-workflow-bridges/verification.md);
+  Spec `0010` benchmark verification tracked in
+  [specs/0010-agent-verification-benchmark/verification.md](specs/0010-agent-verification-benchmark/verification.md).
+
+## [v0.1.0] — 2026-12-20
+
+First standalone native release published on GitHub Releases (`linux-x86_64`,
+`linux-arm64`, `darwin-arm64`) built on the pure **Common Lisp (SBCL)**
 runtime verified across Specs `0001`–`0008` (zero JVM, zero Quicklisp
 dependencies).
 
