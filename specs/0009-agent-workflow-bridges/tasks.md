@@ -1,7 +1,7 @@
 # 0009 — Tasks
 
-Status: Implemented (`2026-12-20`) — `T0`–`T6` implemented locally; awaiting
-remote `macos-15` CI run on PR #51 before marking Verified.
+Status: Verified (`2026-12-20`) — all slices `T0`–`T6` complete and verified
+across `ubuntu-24.04` and `macos-15` CI.
 
 - [x] **T0 — Author Spec 0009 (`requirements.md`, `design.md`, `tasks.md`, `acceptance.md`, `verification.md`) to Accepted**:
   Recorded requirements, pure-core/adapter design, wire contracts, acceptance

@@ -59,11 +59,12 @@ before implementation) from **Verified** (implementation-complete across
   `scripts/install.sh` before execution, writes `$GITHUB_STEP_SUMMARY`, exposes
   `verdict`/`decision-id`/`exit-code`, and exits non-zero on `:deny` (`2`),
   `:defer` (`3`), `:invalid` (`4`), and `:operational` (`5`).
-- [ ] **G6 — Cross-Platform Probes, Full `./scripts/check`, & Hygiene (`T6`)**:
+- [x] **G6 — Cross-Platform Probes, Full `./scripts/check`, & Hygiene (`T6`)**:
   - `./scripts/check` exits `0` on Linux with all prior Spec `0001`–`0008`
     decision digests unchanged (including pinned `lower-v1` digest
     `sha256:070bc167500b6b1300e3c15022b845b8b5ed2926bd9d4de3e8d70d4670ef50a2`).
   - `./scripts/sbcl --script test/run-tests.lisp` exits `0` on both
-    `ubuntu-24.04` and `macos-15` in GitHub Actions CI (pending remote PR #51 CI run).
+    `ubuntu-24.04` and `macos-15` in GitHub Actions CI (PR #51 runs
+    `50585415988` / `50585419619`).
   - Consumer-neutral scan clean, `LICENSE` untouched, `git diff --check` exit `0`,
     and `verification.md` updated with observed evidence.

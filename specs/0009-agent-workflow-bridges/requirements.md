@@ -1,7 +1,7 @@
 # 0009 — Developer & Agent Workflow Bridges
 
-Status: Implemented (`2026-12-20`) — `T1`–`T6` implemented and locally verified;
-remote `macos-15` CI parity check pending on PR #51. See
+Status: Verified (`2026-12-20`) — all `T1`–`T6` tasks and `G1`–`G6` acceptance
+gates passed on `ubuntu-24.04` and `macos-15`. See
 [acceptance.md](acceptance.md) and [verification.md](verification.md).
 
 Authority: The repository owner's `2026-12-19` instructions ("All these 3 in

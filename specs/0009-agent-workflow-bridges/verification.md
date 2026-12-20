@@ -1,7 +1,7 @@
 # 0009 — Verification Record
 
-Status: Accepted (`2026-12-20`) — spec-acceptance baseline verified;
-implementation gates `G1`–`G6` remain pending.
+Status: Verified (`2026-12-20`) — all implementation gates `G1`–`G6` passed
+across `ubuntu-24.04` and `macos-15` CI.
 
 ## Spec acceptance evidence — 2026-12-20
 
@@ -53,6 +53,9 @@ Implemented under the owner's `2026-12-19` autonomous swarm instruction
 - **Offline `action.yml` & `stop-hook.sh` smoke tests**:
   - Verified `action.yml` Step 1 + Step 2 against a local `file://` mirror archive + `SHA256SUMS` across blank/`latest`/tampered failures and `validate`/`evaluate`/`gate` runs (`$GITHUB_OUTPUT` + `$GITHUB_STEP_SUMMARY`).
   - Verified `integrations/claude-code/stop-hook.sh` across exits `0`/`2`/`3`/`4`/`5`/missing-binary in default and `--strict-exit` modes.
+- **Remote GitHub Actions CI (`axiom-check`, PR #51 runs `50585415988` & `50585419619`)**:
+  - `verify` (`ubuntu-24.04`, full `./scripts/check`) — **pass** (33s / 39s).
+  - `verify-macos` (`macos-15`, `./scripts/sbcl --script test/run-tests.lisp`, 44 suites / 1,315 assertions) — **pass** (17s / 22s).
 - **Repository hygiene**:
   - `git diff LICENSE` — empty (MIT license preserved intact).
   - `git diff --check` — exit `0`.
@@ -60,8 +63,6 @@ Implemented under the owner's `2026-12-19` autonomous swarm instruction
 
 ## Honest Limits
 
-- Remote GitHub Actions `verify-macos` (`macos-15`) execution for `G6` is
-  confirmed on the PR CI check (recorded upon pass).
 - No independent human review is claimed from automated execution.
 - Broader milestones `M0` and `M6` remain `In progress` and are not claimed
   `Complete` or `Verified`.
