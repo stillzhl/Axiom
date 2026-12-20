@@ -1,0 +1,157 @@
+name: axiom-release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Dry-run version label for manual builds'
+        required: false
+        default: 'v0.1.0-dryrun'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install SBCL and SQLite runtime (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sbcl libsqlite3-0
+
+      - name: Install SBCL (macOS)
+        if: runner.os == 'macOS'
+        run: brew install sbcl
+
+      - name: Build and verify standalone binary (Linux)
+        if: runner.os == 'Linux'
+        run: ./scripts/check
+
+      - name: Build and smoke-test standalone binary (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./scripts/axiom lang-spec --format json >/dev/null
+          .cache/cl-out/bin/axiom lang-spec --format json | grep -q '"axiom-axl"'
+          .cache/cl-out/bin/axiom evaluate --input examples/circuit-breaker/03-verified-allow.axl \
+            | grep -q ':verdict :allow'
+          e=0
+          .cache/cl-out/bin/axiom evaluate --input examples/circuit-breaker/02-buggy-half-open-deny.axl >/dev/null || e=$?
+          test "$e" -eq 2
+          .cache/cl-out/bin/axiom query \
+            --input examples/circuit-breaker/02-buggy-half-open-deny.axl \
+            --goal '[:half-open-stampede ?win]' --format json \
+            | grep -q '"win-2"'
+          rm -f /tmp/axiom-macos-smoke.db /tmp/axiom-macos-smoke.db-wal /tmp/axiom-macos-smoke.db-shm
+          ./scripts/sbcl --script scripts/check-ledger-helper.lisp seed-0002 /tmp/axiom-macos-smoke.db
+          .cache/cl-out/bin/axiom replay --ledger /tmp/axiom-macos-smoke.db \
+            | grep -q ':reproduced? true'
+          rm -f /tmp/axiom-macos-smoke.db /tmp/axiom-macos-smoke.db-wal /tmp/axiom-macos-smoke.db-shm
+
+      - name: Package release archive and SHA-256 checksum
+        env:
+          TARGET: ${{ matrix.target }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="${INPUT_VERSION:-v0.1.0-dryrun}"
+          fi
+          STAGE="dist/axiom-${VERSION}-${TARGET}"
+          ARCHIVE="axiom-${VERSION}-${TARGET}.tar.gz"
+          rm -rf dist
+          mkdir -p "$STAGE"
+          cp .cache/cl-out/bin/axiom "$STAGE/axiom"
+          chmod 0755 "$STAGE/axiom"
+          cp LICENSE README.md "$STAGE/"
+          tar -C dist -czf "dist/${ARCHIVE}" "axiom-${VERSION}-${TARGET}"
+          (
+            cd dist
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+            else
+              shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
+            fi
+          )
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/axiom-*.tar.gz
+            dist/axiom-*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Download all target artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Assemble and verify SHA256SUMS
+        run: |
+          (
+            cd artifacts
+            cat ./*.sha256 | sort -k2 > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="artifacts/release-notes.md"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="$TAG" '
+              index($0, "## [" tag "]") == 1 { capture = 1; next }
+              capture && /^## \[/ { exit }
+              capture { print }
+            ' CHANGELOG.md > "$NOTES_FILE"
+          fi
+          if [ -s "$NOTES_FILE" ]; then
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/SHA256SUMS \
+              --verify-tag \
+              --title "Axiom ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --generate-notes
+          else
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/SHA256SUMS \
+              --verify-tag \
+              --title "Axiom ${TAG}" \
+              --generate-notes
+          fi
