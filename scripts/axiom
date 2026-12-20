@@ -21,10 +21,11 @@ needs_build() {
   return 1
 }
 
-if needs_build; then
-  mkdir -p "$OUT_DIR" "$ROOT/.cache/cl-fasl"
-  exec 9>"$ROOT/.cache/cl-out/build.lock"
-  flock 9
+has_flock() {
+  [ "${AXIOM_NO_FLOCK:-0}" != "1" ] && command -v flock >/dev/null 2>&1
+}
+
+run_locked_build() {
   if needs_build; then
     TMP_BIN="$OUT_DIR/axiom.tmp.$$"
     rm -f "$TMP_BIN"
@@ -32,7 +33,26 @@ if needs_build; then
     mv -f "$TMP_BIN" "$BIN"
     chmod +x "$BIN"
   fi
-  exec 9>&-
+}
+
+if needs_build; then
+  mkdir -p "$OUT_DIR" "$ROOT/.cache/cl-fasl"
+  if has_flock; then
+    exec 9>"$ROOT/.cache/cl-out/build.lock"
+    flock 9
+    run_locked_build
+    exec 9>&-
+  else
+    LOCK_DIR="$ROOT/.cache/cl-out/build.lock.d"
+    cleanup_lock() { rmdir "$LOCK_DIR" 2>/dev/null || true; }
+    while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+      sleep 1
+    done
+    trap cleanup_lock EXIT INT TERM
+    run_locked_build
+    trap - EXIT INT TERM
+    cleanup_lock
+  fi
 fi
 
 exec "$BIN" "$@"
