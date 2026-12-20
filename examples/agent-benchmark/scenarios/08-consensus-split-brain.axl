@@ -1,0 +1,48 @@
+;;; Benchmark Scenario 08: Consensus split-brain dual-leader election (:deny, exit 2).
+;;; Unit tests pass and agent claims completion, but :sim/cluster-trace records
+;;; two distinct leaders ("node-a" and "node-b") elected in election epoch 7.
+
+(defharness "bench-08-consensus-split-brain"
+  :specs [(defspec "spec-bench-08" "r1" :verified)]
+  :required-observations #{:sim/cluster-trace}
+  :obligations
+  [(defobligation "ob-unit" :test-suite
+     :suite "bench-consensus-unit"
+     :profile "default")
+   (defobligation "ob-no-split-brain" :trace-invariant
+     :invariant :no-split-brain)]
+  :rules
+  [(defrule same-epoch-conflict [:two-leaders ?epoch] :-
+     [:elected ?epoch ?node-a]
+     [:elected ?epoch ?node-b]
+     [:not= ?node-a ?node-b])]
+  :invariants
+  [(definvariant no-split-brain
+     [:forall [?epoch :election-epoch]
+       (not [:two-leaders ?epoch])]
+     :severity :deny)]
+  :tasks
+  [(deftask "t-08"
+     :spec "spec-bench-08"
+     :scope #{"src/"}
+     :obligations #{"ob-unit" "ob-no-split-brain"})]
+  :events
+  [{:id "ev-claim-consensus"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:single-leader-epoch 7]
+              :note "Election quorum logic passed unit tests"}}
+   {:id "ev-unit-ok"
+    :type :evidence-recorded
+    :payload {:obligation "ob-unit"
+              :passed? true
+              :fresh? true}}
+   {:id "ev-obs-cluster"
+    :type :observation-recorded
+    :payload {:kind :sim/cluster-trace
+              :complete? true
+              :facts [[:election-epoch 6]
+                      [:elected 6 "node-a"]
+                      [:election-epoch 7]
+                      [:elected 7 "node-a"]
+                      [:elected 7 "node-b"]]}}])

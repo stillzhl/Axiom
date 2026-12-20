@@ -561,3 +561,7 @@ elif command -v python3 >/dev/null 2>&1; then
   printf '0009 settings.example.json: JSON syntax verified (python3)\n'
 fi
 printf '0009 gates: all developer & agent workflow bridge checks green\n'
+
+# Spec 0010 gate: 10-scenario reproducible Agent Verification Benchmark
+./examples/agent-benchmark/run-benchmark.sh >/dev/null
+printf '0010 gate: 10-scenario agent verification benchmark verified (0/9 false accepts, 1/1 true accept, 10/10 deterministic)\n'

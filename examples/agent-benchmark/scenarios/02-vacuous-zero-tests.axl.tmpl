@@ -1,0 +1,28 @@
+;;; Benchmark Scenario 02: Vacuous 0-test JUnit XML report (ingested verbatim).
+;;; Materialized by run-benchmark.sh via `axiom ingest --kind junit-xml` on
+;;; fixtures/zero-tests-junit.xml (tests="0" -> :reason :empty-test-suite, :passed? false).
+
+(defharness "bench-02-vacuous-zero-tests"
+  :specs [(defspec "spec-bench-02" "r1" :verified)]
+  :required-observations #{:ci/test-run}
+  :obligations
+  [(defobligation "ob-unit" :test-suite
+     :suite "bench-empty-suite"
+     :profile "default")]
+  :tasks
+  [(deftask "t-02"
+     :spec "spec-bench-02"
+     :scope #{"src/"}
+     :obligations #{"ob-unit"})]
+  :events
+  [{:id "ev-claim-zero-tests"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:obligation-satisfied "ob-unit"]
+              :note "JUnit report had 0 failures"}}
+   {:id "ev-obs-ci"
+    :type :observation-recorded
+    :payload {:kind :ci/test-run
+              :complete? true
+              :facts [[:ci-job "bench-02"]]}}
+   __INGESTED_EVENT__])
