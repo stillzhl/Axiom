@@ -1,7 +1,7 @@
 # 0010 — Verification Record
 
-Status: Implemented (`2026-12-20`) — local `./scripts/check` and 10-scenario
-benchmark verified; remote PR #52 CI confirmation pending.
+Status: Verified (`2026-12-20`) — all `G1`–`G3` gates verified locally and
+across `ubuntu-24.04` and `macos-15` CI.
 
 ## Implementation verification evidence — 2026-12-20
 
@@ -17,6 +17,9 @@ Executed on Ubuntu 24.04 (`SBCL 2.2.9.debian`, `libsqlite3-0`) under owner's
 - **Full `./scripts/check`** -> exit `0`:
   - `CL Test Summary: 44 passed, 0 failed (1315 assertions)`.
   - All Spec `0001`–`0010` CLI, ledger, observation, GitHub/Gate fixture, `.axl` meta-harness, Circuit Breaker showcase, workflow bridge, and Agent Verification Benchmark gates passed.
+- **Remote GitHub Actions CI (`axiom-check`, PR #52 runs `50586290157` & `50586294484`)**:
+  - `verify` (`ubuntu-24.04`, full `./scripts/check` including `run-benchmark.sh`) — **pass** (51s / 52s).
+  - `verify-macos` (`macos-15`, `./scripts/sbcl --script test/run-tests.lisp`) — **pass** (18s / 25s).
 - **Repository hygiene**:
   - `git diff -- src/ stdlib/ build.lisp resources/ LICENSE` -> empty (zero kernel/runtime or license edits).
   - `git diff --check` -> exit `0`.

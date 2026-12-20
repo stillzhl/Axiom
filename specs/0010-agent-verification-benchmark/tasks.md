@@ -1,6 +1,6 @@
 # 0010 — Tasks
 
-Status: Implemented (`2026-12-20`) — `T0`–`T2` complete locally; awaiting PR #52 CI.
+Status: Verified (`2026-12-20`) — `T0`–`T2` complete and verified on Ubuntu and macOS CI.
 
 - [x] **T0 — Author Spec 0010 (`requirements.md`, `design.md`, `tasks.md`, `acceptance.md`, `verification.md`) to Accepted**:
   Recorded requirements, benchmark design, acceptance gates, and honesty

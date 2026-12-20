@@ -1,8 +1,8 @@
 # 0010 — Reproducible Agent Verification Benchmark
 
-Status: Implemented (`2026-12-20`) — `T1`–`T2` implemented and locally verified
-via `./scripts/check`; awaiting PR #52 CI confirmation on `ubuntu-24.04` and
-`macos-15`. See [acceptance.md](acceptance.md) and [verification.md](verification.md).
+Status: Verified (`2026-12-20`) — `T1`–`T2` and `G1`–`G3` verified locally and
+on `ubuntu-24.04` + `macos-15` CI. See [acceptance.md](acceptance.md) and
+[verification.md](verification.md).
 
 Authority: The repository owner's `2026-12-19` instruction (`"/swarm on the
 operation of this repo as you suggested previously autonomously"`) authorizes
