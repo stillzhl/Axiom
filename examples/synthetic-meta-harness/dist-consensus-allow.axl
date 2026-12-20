@@ -1,0 +1,97 @@
+;;; Synthetic distributed consensus meta-harness expecting :allow (exit 0).
+;;; Demonstrates deffault-matrix expansion, stratified Horn rules, quantified
+;;; Kleene K3 trace invariants, claim quarantine, and pinned evidence checks.
+
+(defharness "synth-consensus-allow"
+  :specs [(defspec "spec-consensus" "r1" :verified)]
+  :required-observations #{:sim/cluster-trace :nemesis/fault-log}
+  :obligations
+  (into [(defobligation "ob-no-split-brain" :trace-invariant
+           :invariant :no-split-brain)
+         (defobligation "ob-quorum-safe" :horn-goal
+           :goal [:quorum-healthy 7])
+         (defobligation "ob-sim-baseline" :simulation
+           :suite "cluster-sim"
+           :profile "deterministic"
+           :min-seeds 100)
+         (defobligation "ob-prop-linearizable" :property
+           :suite "linearizability-prop"
+           :profile "quick"
+           :min-seeds 50)
+         (defobligation "ob-mc-safety" :model-check
+           :suite "bounded-mc"
+           :profile "depth-12"
+           :min-states 500)]
+        (deffault-matrix "fm-partition"
+          {:faults [:partition :clock-skew]
+           :topologies [:three-node]
+           :durations [30]
+           :suite "nemesis-campaign"
+           :profile "linearizability"}))
+  :rules
+  [(defrule same-epoch-conflict [:two-leaders ?epoch] :-
+     [:elected ?epoch ?node-a]
+     [:elected ?epoch ?node-b]
+     [:not= ?node-a ?node-b])
+   (defrule epoch-safe [:quorum-healthy ?epoch] :-
+     [:election-epoch ?epoch]
+     [:quorum-ok ?epoch]
+     (not [:two-leaders ?epoch]))]
+  :invariants
+  [(definvariant no-split-brain
+     [:forall [?epoch :election-epoch]
+       (not [:two-leaders ?epoch])]
+     :severity :deny)]
+  :tasks
+  [(deftask "t-consensus"
+     :spec "spec-consensus"
+     :scope #{"src/"}
+     :obligations #{"ob-no-split-brain" "ob-quorum-safe" "ob-sim-baseline"
+                    "ob-prop-linearizable" "ob-mc-safety"
+                    "fm-partition-0" "fm-partition-1"})]
+  :events
+  [{:id "ev-claim-untrusted"
+    :type :claim-asserted
+    :payload {:actor "untrusted-agent"
+              :statement [:quorum-healthy 7]}}
+   {:id "ev-obs-trace"
+    :type :observation-recorded
+    :payload {:kind :sim/cluster-trace
+              :complete? true
+              :facts [[:election-epoch 7]
+                      [:elected 7 "node-a"]
+                      [:quorum-ok 7]]}}
+   {:id "ev-obs-nemesis"
+    :type :observation-recorded
+    :payload {:kind :nemesis/fault-log
+              :complete? true
+              :facts [[:fault-free 7]]}}
+   {:id "ev-sim"
+    :type :evidence-recorded
+    :payload {:obligation "ob-sim-baseline"
+              :passed? true
+              :fresh? true
+              :seed-count 250
+              :contract-digest :auto}}
+   {:id "ev-prop"
+    :type :evidence-recorded
+    :payload {:obligation "ob-prop-linearizable"
+              :passed? true
+              :fresh? true
+              :seed-count 100}}
+   {:id "ev-mc"
+    :type :evidence-recorded
+    :payload {:obligation "ob-mc-safety"
+              :passed? true
+              :fresh? true
+              :states-explored 2048}}
+   {:id "ev-fm-0"
+    :type :evidence-recorded
+    :payload {:obligation "fm-partition-0"
+              :passed? true
+              :fresh? true}}
+   {:id "ev-fm-1"
+    :type :evidence-recorded
+    :payload {:obligation "fm-partition-1"
+              :passed? true
+              :fresh? true}}])

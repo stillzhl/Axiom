@@ -2,13 +2,32 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 git diff --check
-./scripts/clj -m axiom.test-runner
-./scripts/clj -m axiom.cli validate --input examples/synthetic-project/allow.edn
+
+# Spec 0008 zero-Clojure / zero-Java repository invariant
+leftover=$(find . -not -path './.git/*' -not -path './.cache/*' \
+  \( -name '*.clj' -o -name 'deps.edn' -o -name '.java-version' -o -name 'dependencies.lock' \))
+if [ -n "$leftover" ]; then
+  printf 'unexpected Clojure/Java artifacts found:\n%s\n' "$leftover" >&2
+  exit 1
+fi
+test ! -e scripts/clj || { printf 'scripts/clj must be retired\n' >&2; exit 1; }
+test ! -d cl || { printf 'transitional cl/ directory must be retired\n' >&2; exit 1; }
+! grep -q 'setup-java' .github/workflows/ci.yml \
+  || { printf 'ci.yml must not depend on setup-java\n' >&2; exit 1; }
+printf '0008 repository invariant: zero Clojure/Java files or CI dependencies\n'
+
+# Build native Common Lisp binary & run complete Spec 0001-0008 test suite
+./scripts/axiom lang-spec --format json | grep -q '"axiom-axl"' \
+  || { printf 'lang-spec: expected axiom-axl JSON catalog\n' >&2; exit 1; }
+./scripts/sbcl --script test/run-tests.lisp
+
+# Spec 0001 offline kernel validation, evaluation & exit contracts
+./scripts/axiom validate --input examples/synthetic-project/allow.edn
 for pair in allow:0 missing:3 stale:3 failed:2; do
   name=${pair%:*}
   expected=${pair#*:}
   actual=0
-  ./scripts/clj -m axiom.cli evaluate --input "examples/synthetic-project/$name.edn" >/dev/null || actual=$?
+  ./scripts/axiom evaluate --input "examples/synthetic-project/$name.edn" >/dev/null || actual=$?
   if test "$actual" -ne "$expected"; then
     printf '%s: expected exit %s, got %s\n' "$name" "$expected" "$actual" >&2
     exit 1
@@ -18,17 +37,17 @@ done
 
 # R8 read-only reporting gates: status/next/explain exit 0 on valid reports.
 for cmd in status next explain; do
-  ./scripts/clj -m axiom.cli "$cmd" --input examples/synthetic-project/allow.edn >/dev/null
+  ./scripts/axiom "$cmd" --input examples/synthetic-project/allow.edn >/dev/null
   printf '%s: exit 0 (expected)\n' "$cmd"
 done
-explain_out=$(./scripts/clj -m axiom.cli explain --input examples/synthetic-project/allow.edn)
+explain_out=$(./scripts/axiom explain --input examples/synthetic-project/allow.edn)
 printf '%s\n' "$explain_out" | grep -q ':explained? true' \
   || { printf 'explain: expected :explained? true\n' >&2; exit 1; }
 decision_id=$(printf '%s\n' "$explain_out" | grep -o ':decision/id "[^"]*"' | head -1 | cut -d'"' -f2)
-match_out=$(./scripts/clj -m axiom.cli explain --input examples/synthetic-project/allow.edn --decision "$decision_id")
+match_out=$(./scripts/axiom explain --input examples/synthetic-project/allow.edn --decision "$decision_id")
 printf '%s\n' "$match_out" | grep -q ':explained? true' \
   || { printf 'explain --decision: expected :explained? true\n' >&2; exit 1; }
-mismatch_out=$(./scripts/clj -m axiom.cli explain --input examples/synthetic-project/allow.edn --decision bogus)
+mismatch_out=$(./scripts/axiom explain --input examples/synthetic-project/allow.edn --decision bogus)
 printf '%s\n' "$mismatch_out" | grep -q ':decision-id-mismatch' \
   || { printf 'explain --decision bogus: expected :decision-id-mismatch\n' >&2; exit 1; }
 printf 'explain: decision identity verified (match and mismatch)\n'
@@ -58,41 +77,25 @@ gate_out=$(mktemp /tmp/axiom-gate-XXXXXX.edn)
 gate_ledger=$(mktemp /tmp/axiom-gate-ledger-XXXXXX.db)
 gate_replay_out=$(mktemp /tmp/axiom-gate-replay-XXXXXX.edn)
 gate_policy_out=$(mktemp /tmp/axiom-gate-policy-XXXXXX.edn)
-trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out"' EXIT
-LEDGER_DB="$ledger_db" ./scripts/clj -e '
-(require (quote [axiom.store :as store]) (quote [axiom.ledger :as ledger]) (quote [axiom.contract :as contract]))
-(defn load-scenario [name]
-  (contract/read-data (slurp (str "examples/synthetic-project/" name ".edn"))))
-(let [db (System/getenv "LEDGER_DB")
-      handle (store/open! db {:create true})
-      names ["allow" "missing" "stale" "failed"]]
-  (loop [prev nil i 0]
-    (when (< i 4)
-      (let [stored (store/append! handle
-                       (ledger/record-scenario prev
-                         {:event/id (str "evt-" i) :stream/id "synthetic-project"
-                          :dedup/key (str "submit-" i) :producer "synthetic-runner"
-                          :observed/time (* i 100) :ingested/time (+ (* i 100) 5)
-                          :scenario (load-scenario (nth names i))}))]
-        ;; Snapshot at the boundary after two events; two more follow.
-        (when (= i 1) (store/take-snapshot! handle))
-        (recur stored (inc i)))))
-  (store/close! handle)
-  (println "ledger seeded"))'
-./scripts/clj -m axiom.cli replay --ledger "$ledger_db" > "$replay_out"
+cl_lowered=$(mktemp /tmp/axiom-cl-lowered-XXXXXX.edn)
+cl_scaffold=$(mktemp /tmp/axiom-cl-scaffold-XXXXXX.axl)
+trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out" "$cl_lowered" "$cl_scaffold"' EXIT
+
+./scripts/sbcl --script scripts/check-ledger-helper.lisp seed-0002 "$ledger_db"
+./scripts/axiom replay --ledger "$ledger_db" > "$replay_out"
 printf 'replay --ledger: exit 0 (expected)\n'
 grep -q ':snapshot/used' "$replay_out" \
   || { printf 'replay: expected :snapshot/used\n' >&2; exit 1; }
 grep -q ':reproduced? true' "$replay_out" \
   || { printf 'replay: expected :reproduced? true\n' >&2; exit 1; }
 printf 'replay: snapshot used, decisions reproduced\n'
-./scripts/clj -m axiom.cli replay --ledger "$ledger_db" --through 1 > "$ledger_tmp/prefix.edn"
+./scripts/axiom replay --ledger "$ledger_db" --through 1 > "$ledger_tmp/prefix.edn"
 printf 'replay --through 1: exit 0 (expected)\n'
 test "$(grep -o ':reproduced?' "$ledger_tmp/prefix.edn" | wc -l)" -eq 2 \
   || { printf 'replay --through 1: expected 2 decisions\n' >&2; exit 1; }
-./scripts/clj -m axiom.cli export-bundle --ledger "$ledger_db" --output "$bundle_file" >/dev/null
+./scripts/axiom export-bundle --ledger "$ledger_db" --output "$bundle_file" >/dev/null
 printf 'export-bundle: exit 0 (expected)\n'
-./scripts/clj -m axiom.cli replay --bundle "$bundle_file" > "$ledger_tmp/bundle.edn"
+./scripts/axiom replay --bundle "$bundle_file" > "$ledger_tmp/bundle.edn"
 printf 'replay --bundle: exit 0 (expected)\n'
 grep -o ':decision/id "[^"]*"' "$replay_out" | sort > "$ledger_tmp/ids-ledger.txt"
 grep -o ':decision/id "[^"]*"' "$ledger_tmp/bundle.edn" | sort > "$ledger_tmp/ids-bundle.txt"
@@ -100,18 +103,18 @@ cmp -s "$ledger_tmp/ids-ledger.txt" "$ledger_tmp/ids-bundle.txt" \
   || { printf 'bundle replay: decision ids differ from ledger replay\n' >&2; exit 1; }
 printf 'bundle replay: decision ids match ledger replay\n'
 # Exit gates: invalid input -> 4, operational failure -> 5.
-actual=0; ./scripts/clj -m axiom.cli replay --ledger /tmp/axiom-no-such-ledger.db >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom replay --ledger /tmp/axiom-no-such-ledger.db >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 || { printf 'missing ledger: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
-actual=0; ./scripts/clj -m axiom.cli replay --ledger "$ledger_db" --through 99 >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom replay --ledger "$ledger_db" --through 99 >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 || { printf 'through>head: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
-actual=0; ./scripts/clj -m axiom.cli replay --ledger "$ledger_db" --through abc >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom replay --ledger "$ledger_db" --through abc >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 || { printf 'bad through: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 printf 'garbage' > "$ledger_tmp/garbage.edn"
-actual=0; ./scripts/clj -m axiom.cli replay --bundle "$ledger_tmp/garbage.edn" >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom replay --bundle "$ledger_tmp/garbage.edn" >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 || { printf 'garbage bundle: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 sed 's/:bundle\/digest "sha256:[0-9a-f]*/:bundle\/digest "sha256:0000000000000000000000000000000000000000000000000000000000000000/' \
   "$bundle_file" > "$tampered_bundle"
-actual=0; ./scripts/clj -m axiom.cli replay --bundle "$tampered_bundle" >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom replay --bundle "$tampered_bundle" >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 5 || { printf 'tampered bundle: expected exit 5, got %s\n' "$actual" >&2; exit 1; }
 printf 'ledger exits: 4 on invalid input, 5 on operational failure (expected)\n'
 
@@ -137,9 +140,9 @@ obs_base=$(git -C "$git_repo" rev-parse HEAD~1)
 obs_head=$(git -C "$git_repo" rev-parse HEAD)
 obs_tree=$(git -C "$git_repo" rev-parse 'HEAD^{tree}')
 
-./scripts/clj -m axiom.cli observe-git --repo "$git_repo" --base "$obs_base" > "$obs_a"
+./scripts/axiom observe-git --repo "$git_repo" --base "$obs_base" > "$obs_a"
 printf 'observe-git: exit 0 (expected)\n'
-./scripts/clj -m axiom.cli observe-git --repo "$git_repo" --base "$obs_base" > "$obs_b"
+./scripts/axiom observe-git --repo "$git_repo" --base "$obs_base" > "$obs_b"
 sha_of() { grep -o ":git/$1 \"[0-9a-f]*\"" "$2" | head -1 | cut -d'"' -f2; }
 for field in base head tree; do
   sha_a=$(sha_of "$field" "$obs_a"); sha_b=$(sha_of "$field" "$obs_b")
@@ -162,7 +165,7 @@ grep -q ':path/kind :symlink' "$obs_a" \
 printf 'observe-git: dirty file list, no synthetic tree SHA, symlink typed (expected)\n'
 
 printf 'synthetic artifact bytes\nsecond line\n' > "$artifact_file"
-./scripts/clj -m axiom.cli digest --path "$artifact_file" > "$obs_replay_out"
+./scripts/axiom digest --path "$artifact_file" > "$obs_replay_out"
 printf 'digest: exit 0 (expected)\n'
 expected_digest="sha256:$(sha256sum "$artifact_file" | cut -d' ' -f1)"
 grep -Fq ":artifact/digest \"$expected_digest\"" "$obs_replay_out" \
@@ -172,7 +175,7 @@ grep -Fq ":artifact/size-bytes $expected_size" "$obs_replay_out" \
   || { printf 'digest: size mismatch\n' >&2; exit 1; }
 printf 'digest: matches sha256sum on the same bytes (expected)\n'
 
-./scripts/clj -m axiom.cli run --command true-probe > "$obs_replay_out"
+./scripts/axiom run --command true-probe > "$obs_replay_out"
 printf 'run true-probe: exit 0 (expected)\n'
 grep -q ':trust/local-diagnostic' "$obs_replay_out" \
   || { printf 'run: expected :trust/local-diagnostic\n' >&2; exit 1; }
@@ -180,55 +183,16 @@ grep -q ':run/result :pass' "$obs_replay_out" \
   || { printf 'run: expected :run/result :pass\n' >&2; exit 1; }
 printf 'run: evidence marked :trust/local-diagnostic (expected)\n'
 actual=0
-./scripts/clj -m axiom.cli run --command sleep-probe --args seconds=30 > "$obs_replay_out" 2>&1 || actual=$?
+./scripts/axiom run --command sleep-probe --args seconds=30 > "$obs_replay_out" 2>&1 || actual=$?
 test "$actual" -eq 5 \
   || { printf 'run sleep-probe: expected exit 5, got %s\n' "$actual" >&2; exit 1; }
 grep -q ':run/outcome :timed-out' "$obs_replay_out" \
   || { printf 'run sleep-probe: expected :timed-out record\n' >&2; exit 1; }
 printf 'run sleep-probe (5s registry timeout): exit 5 with :timed-out (expected)\n'
 
-# Record one observation and one evidence event through the 0002 append
-# path, then replay and assert the recorded digests and trust marks.
-OBS_DB="$obs_ledger" OBS_REPO="$git_repo" OBS_BASE="$obs_base" ./scripts/clj -e '
-(require (quote [axiom.store :as store]) (quote [axiom.ledger :as ledger])
-         (quote [axiom.contract :as contract])
-         (quote [axiom.adapters.git :as git-adapter])
-         (quote [axiom.adapters.runner :as runner-adapter]))
-(let [db (System/getenv "OBS_DB")
-      repo (System/getenv "OBS_REPO")
-      base (System/getenv "OBS_BASE")
-      handle (store/open! db {:create true})
-      scenario (contract/read-data (slurp "examples/synthetic-project/allow.edn"))
-      s1 (store/append! handle
-            (ledger/record-scenario nil
-              {:event/id "evt-0003-s1" :stream/id "synthetic-0003"
-               :dedup/key "submit-0003-s1" :producer "synthetic-check"
-               :observed/time 1000 :ingested/time 1005
-               :scenario scenario}))
-      observation (git-adapter/observe! {:repo repo :base base})
-      o1 (store/append! handle
-            (ledger/record-observation s1
-              {:event/id "evt-0003-o1" :stream/id "synthetic-0003"
-               :dedup/key "submit-0003-o1" :producer "synthetic-check"
-               :observed/time 2000 :ingested/time 2005
-               :observation observation}))
-      evidence (runner-adapter/run!
-                 {:registry nil :command/id "true-probe" :args {}
-                  :candidate {:candidate/base nil :candidate/head nil
-                              :candidate/tree nil}
-                  :run/id "check-run-1"})
-      _ (store/append! handle
-            (ledger/record-evidence o1
-              {:event/id "evt-0003-e1" :stream/id "synthetic-0003"
-               :dedup/key "submit-0003-e1" :producer "synthetic-check"
-               :observed/time 3000 :ingested/time 3005
-               :evidence evidence}))]
-  (store/close! handle)
-  (println "SEED-OBS-HEAD" (get-in observation [:subject :git/head]))
-  (println "SEED-EV-DIGEST" (:run/stdout-digest evidence))
-  (println "ledger seeded"))' > "$obs_seed_log"
+./scripts/sbcl --script scripts/check-ledger-helper.lisp seed-0003 "$obs_ledger" "$git_repo" "$obs_base" > "$obs_seed_log"
 printf 'observation/evidence ledger seeded\n'
-./scripts/clj -m axiom.cli replay --ledger "$obs_ledger" > "$obs_replay_out"
+./scripts/axiom replay --ledger "$obs_ledger" > "$obs_replay_out"
 printf 'replay --ledger (0003): exit 0 (expected)\n'
 grep -q ':observation/kind :git-observation' "$obs_replay_out" \
   || { printf 'replay: expected :git-observation entry\n' >&2; exit 1; }
@@ -245,34 +209,29 @@ grep -Fq "$seed_digest" "$obs_replay_out" \
 printf 'replay: observation and evidence recorded with digests and trust marks (expected)\n'
 
 # 0003 exit contracts: invalid input -> 4, operational failure -> 5.
-actual=0; ./scripts/clj -m axiom.cli observe-git --repo /tmp/axiom-no-such-0003 >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom observe-git --repo /tmp/axiom-no-such-0003 >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
   || { printf 'observe-git missing repo: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
-actual=0; ./scripts/clj -m axiom.cli digest --path /tmp/axiom-no-such-0003 >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom digest --path /tmp/axiom-no-such-0003 >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
   || { printf 'digest missing file: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
-actual=0; ./scripts/clj -m axiom.cli run --command bogus-probe >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom run --command bogus-probe >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
   || { printf 'run bogus command: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
-actual=0; ./scripts/clj -m axiom.cli observe-git --repo "$plain_dir" >/dev/null 2>&1 || actual=$?
+actual=0; ./scripts/axiom observe-git --repo "$plain_dir" >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 5 \
   || { printf 'observe-git non-repo dir: expected exit 5, got %s\n' "$actual" >&2; exit 1; }
 printf '0003 exits: 4 on invalid input, 5 on operational failure (expected)\n'
 
-# Spec 0004 gates: observe a synthetic PR fixture to the end of
-# pagination through the AXIOM_GITHUB_FIXTURES hook (no network),
-# assert completeness markers and exact SHAs, run check-pr and assert
-# the advisory outcomes with evidence links, assert exit 4 on invalid
-# input and 5 on fixture-mode pagination failure, seed a ledger with
-# a fixture observation and assert replay shows it. The 0001/0002/0003
-# gates above are unchanged.
+# Spec 0004 gates: observe a synthetic PR fixture to the end of pagination
+# through AXIOM_GITHUB_FIXTURES (no network).
 printf 'running the 0004 GitHub observation gates (synthetic fixtures, no network)\n'
 gh_fixtures="examples/synthetic-github/fixtures.edn"
 gh_fail_fixtures="examples/synthetic-github/fixtures-pagination-failure.edn"
 gh_base=$(printf 'b%.0s' {1..40})
 gh_head=$(printf 'c%.0s' {1..40})
 env -u AXIOM_GITHUB_TOKEN AXIOM_GITHUB_FIXTURES="$gh_fixtures" \
-  ./scripts/clj -m axiom.cli observe-github --repo synth-org/synth-repo --pr 7 > "$gh_obs"
+  ./scripts/axiom observe-github --repo synth-org/synth-repo --pr 7 > "$gh_obs"
 printf 'observe-github (fixture): exit 0 (expected)\n'
 grep -q ':observation/status :complete' "$gh_obs" \
   || { printf 'observe-github: expected :observation/status :complete\n' >&2; exit 1; }
@@ -293,7 +252,7 @@ grep -q ':trust/provider-observed' "$gh_obs" \
 printf 'observe-github: complete, exact SHAs, 5/5 collections complete, 2 file pages (expected)\n'
 
 env -u AXIOM_GITHUB_TOKEN AXIOM_GITHUB_FIXTURES="$gh_fixtures" \
-  ./scripts/clj -m axiom.cli check-pr --repo synth-org/synth-repo --pr 7 > "$gh_check"
+  ./scripts/axiom check-pr --repo synth-org/synth-repo --pr 7 > "$gh_check"
 printf 'check-pr (fixture): exit 0 (expected)\n'
 test "$(grep -o ':gate/outcome :pass' "$gh_check" | wc -l)" -eq 3 \
   || { printf 'check-pr: expected 3 passing gates\n' >&2; exit 1; }
@@ -307,23 +266,21 @@ grep -Fq "$gh_head" "$gh_check" \
   || { printf 'check-pr: outcomes not bound to the exact head SHA\n' >&2; exit 1; }
 printf 'check-pr: 3/3 gates pass, advisory :yes, evidence links with exact SHAs (expected)\n'
 
-# 0004 exit contracts: invalid input -> 4 (including the recorded
-# deviation that --pr is required), operational failure -> 5.
 actual=0; AXIOM_GITHUB_FIXTURES="$gh_fixtures" \
-  ./scripts/clj -m axiom.cli observe-github --repo synth-org/synth-repo >/dev/null 2>&1 || actual=$?
+  ./scripts/axiom observe-github --repo synth-org/synth-repo >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
   || { printf 'observe-github missing --pr: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 actual=0; AXIOM_GITHUB_FIXTURES="$gh_fixtures" \
-  ./scripts/clj -m axiom.cli observe-github --repo not-a-slug --pr 7 >/dev/null 2>&1 || actual=$?
+  ./scripts/axiom observe-github --repo not-a-slug --pr 7 >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
   || { printf 'observe-github bad slug: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 actual=0; AXIOM_GITHUB_FIXTURES="$gh_fixtures" \
-  ./scripts/clj -m axiom.cli check-pr --repo synth-org/synth-repo --pr abc >/dev/null 2>&1 || actual=$?
+  ./scripts/axiom check-pr --repo synth-org/synth-repo --pr abc >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
   || { printf 'check-pr bad pr: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 actual=0
 env -u AXIOM_GITHUB_TOKEN AXIOM_GITHUB_FIXTURES="$gh_fail_fixtures" \
-  ./scripts/clj -m axiom.cli observe-github --repo synth-org/synth-repo --pr 7 > "$gh_obs_fail" 2>&1 || actual=$?
+  ./scripts/axiom observe-github --repo synth-org/synth-repo --pr 7 > "$gh_obs_fail" 2>&1 || actual=$?
 test "$actual" -eq 5 \
   || { printf 'observe-github pagination failure: expected exit 5, got %s\n' "$actual" >&2; exit 1; }
 grep -q ':observation/incomplete' "$gh_obs_fail" \
@@ -334,34 +291,9 @@ grep -q ':page 2' "$gh_obs_fail" \
   || { printf 'pagination failure: expected the failing page named\n' >&2; exit 1; }
 printf '0004 exits: 4 on invalid input, 5 on fixture-mode pagination failure (expected)\n'
 
-# Record one GitHub observation through the 0002 append path, then
-# replay and assert the recorded SHAs and trust marks.
-GH_DB="$gh_ledger" GH_FIXTURES="$gh_fixtures" ./scripts/clj -e '
-(require (quote [axiom.store :as store]) (quote [axiom.ledger :as ledger])
-         (quote [axiom.contract :as contract])
-         (quote [axiom.adapters.github :as gh-adapter]))
-(let [db (System/getenv "GH_DB")
-      fixtures (contract/read-data (slurp (System/getenv "GH_FIXTURES")))
-      handle (store/open! db {:create true})
-      ff (gh-adapter/fixture-fetch fixtures)
-      observation (gh-adapter/observe!
-                    {:owner "synth-org" :repo "synth-repo" :pr 7
-                     :env {}
-                     :fetch-fn (:fetch/fn ff)
-                     :sleep-fn (fn [_])
-                     :clock-fn (fn [] 1750000000000)})
-      stored (store/append! handle
-               (ledger/record-observation nil
-                 {:event/id "evt-0004-gh-1" :stream/id "synthetic-0004"
-                  :dedup/key "submit-0004-gh-1" :producer "synthetic-check"
-                  :observed/time 1000 :ingested/time 1005
-                  :observation observation}))]
-  (store/close! handle)
-  (println "SEED-GH-HEAD" (get-in observation [:subject :git/head]))
-  (println "SEED-GH-EVT" (:event/id stored))
-  (println "ledger seeded"))' > "$gh_seed_log"
+./scripts/sbcl --script scripts/check-ledger-helper.lisp seed-0004 "$gh_ledger" "$gh_fixtures" > "$gh_seed_log"
 printf 'GitHub observation ledger seeded\n'
-./scripts/clj -m axiom.cli replay --ledger "$gh_ledger" > "$gh_replay_out"
+./scripts/axiom replay --ledger "$gh_ledger" > "$gh_replay_out"
 printf 'replay --ledger (0004): exit 0 (expected)\n'
 grep -q ':observation/kind :github-observation' "$gh_replay_out" \
   || { printf 'replay: expected :github-observation entry\n' >&2; exit 1; }
@@ -373,140 +305,139 @@ grep -Fq "$gh_seed_head" "$gh_replay_out" \
   || { printf 'replay: recorded observation head SHA missing\n' >&2; exit 1; }
 grep -Fq "$gh_seed_evt" "$gh_replay_out" \
   || { printf 'replay: recorded observation event id missing\n' >&2; exit 1; }
-printf 'replay: GitHub observation recorded with exact SHAs and trust marks (expected)\\n'
-printf '0004 gates: all green, no network touched\\n'
+printf 'replay: GitHub observation recorded with exact SHAs and trust marks (expected)\n'
+printf '0004 gates: all green, no network touched\n'
 
-# Spec 0005 gates: the enforced-gate CLI through the
-# AXIOM_GATE_FIXTURES hook (synthetic fixtures, fake Checks API, no
-# network). gate allow/defer/deny on the synthetic PRs, exit
-# contracts (invalid input -> 4, operational failure -> 5),
-# advisory publish-check with zero provider writes and ledger
-# recording, enforcement publish-check through the fake with ledger
-# replay, and policy-approve with supersession.
-printf 'running the 0005 enforced-gate CLI gates (synthetic fixtures, no network)\\n'
+# Spec 0005 gates: enforced-gate CLI through AXIOM_GATE_FIXTURES (no network).
+printf 'running the 0005 enforced-gate CLI gates (synthetic fixtures, no network)\n'
 gate_fixtures="examples/synthetic-gate/fixtures-advisory.edn"
 gate_enforce_fixtures="examples/synthetic-gate/fixtures-enforcement.edn"
 AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli gate --repo synth-org/synth-repo --pr 7 > "$gate_out"
-printf 'gate pr 7: exit 0 (expected)\\n'
+  ./scripts/axiom gate --repo synth-org/synth-repo --pr 7 > "$gate_out"
+printf 'gate pr 7: exit 0 (expected)\n'
 grep -q ':gate/decision :allow' "$gate_out" \
-  || { printf 'gate pr 7: expected :gate/decision :allow\\n' >&2; exit 1; }
+  || { printf 'gate pr 7: expected :gate/decision :allow\n' >&2; exit 1; }
 AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli gate --repo synth-org/synth-repo --pr 9 > "$gate_out"
+  ./scripts/axiom gate --repo synth-org/synth-repo --pr 9 > "$gate_out"
 grep -q ':gate/decision :defer' "$gate_out" \
-  || { printf 'gate pr 9: expected :gate/decision :defer\\n' >&2; exit 1; }
+  || { printf 'gate pr 9: expected :gate/decision :defer\n' >&2; exit 1; }
 grep -q ':no-matching-check-run' "$gate_out" \
-  || { printf 'gate pr 9: expected the omitted-verification reason\\n' >&2; exit 1; }
+  || { printf 'gate pr 9: expected the omitted-verification reason\n' >&2; exit 1; }
 AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli gate --repo synth-org/synth-repo --pr 10 > "$gate_out"
+  ./scripts/axiom gate --repo synth-org/synth-repo --pr 10 > "$gate_out"
 grep -q ':gate/decision :deny' "$gate_out" \
-  || { printf 'gate pr 10: expected :gate/decision :deny\\n' >&2; exit 1; }
+  || { printf 'gate pr 10: expected :gate/decision :deny\n' >&2; exit 1; }
 grep -q ':stale-check-run' "$gate_out" \
-  || { printf 'gate pr 10: expected the stale-success reason\\n' >&2; exit 1; }
-printf 'gate: allow/defer/deny on synthetic PRs 7/9/10 with named reasons (expected)\\n'
+  || { printf 'gate pr 10: expected the stale-success reason\n' >&2; exit 1; }
+printf 'gate: allow/defer/deny on synthetic PRs 7/9/10 with named reasons (expected)\n'
 
-# 0005 exit contracts: invalid input -> 4.
 actual=0; AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli gate --repo not-a-slug --pr 7 >/dev/null 2>&1 || actual=$?
+  ./scripts/axiom gate --repo not-a-slug --pr 7 >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
-  || { printf 'gate bad slug: expected exit 4, got %s\\n' "$actual" >&2; exit 1; }
+  || { printf 'gate bad slug: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 actual=0; AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli gate --repo synth-org/synth-repo --pr 99 >/dev/null 2>&1 || actual=$?
+  ./scripts/axiom gate --repo synth-org/synth-repo --pr 99 >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
-  || { printf 'gate unknown PR: expected exit 4, got %s\\n' "$actual" >&2; exit 1; }
+  || { printf 'gate unknown PR: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 actual=0; AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli gate --repo synth-org/synth-repo --pr 7 --policy not-a-digest >/dev/null 2>&1 || actual=$?
+  ./scripts/axiom gate --repo synth-org/synth-repo --pr 7 --policy not-a-digest >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
-  || { printf 'gate malformed digest: expected exit 4, got %s\\n' "$actual" >&2; exit 1; }
+  || { printf 'gate malformed digest: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
 actual=0; AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli gate --repo synth-org/synth-repo --pr 7 \
+  ./scripts/axiom gate --repo synth-org/synth-repo --pr 7 \
     --policy "sha256:$(printf 'b%.0s' {1..64})" >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 4 \
-  || { printf 'gate unsatisfiable digest pin: expected exit 4, got %s\\n' "$actual" >&2; exit 1; }
-printf '0005 exits: 4 on invalid input (expected)\\n'
+  || { printf 'gate unsatisfiable digest pin: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
+printf '0005 exits: 4 on invalid input (expected)\n'
 
-# Operational failure -> 5: no observation source configured.
 actual=0; env -u AXIOM_GATE_FIXTURES \
-  ./scripts/clj -m axiom.cli gate --repo synth-org/synth-repo --pr 7 >/dev/null 2>&1 || actual=$?
+  ./scripts/axiom gate --repo synth-org/synth-repo --pr 7 >/dev/null 2>&1 || actual=$?
 test "$actual" -eq 5 \
-  || { printf 'gate without fixtures: expected exit 5, got %s\\n' "$actual" >&2; exit 1; }
-printf '0005 exits: 5 when no observation source is configured (expected)\\n'
+  || { printf 'gate without fixtures: expected exit 5, got %s\n' "$actual" >&2; exit 1; }
+printf '0005 exits: 5 when no observation source is configured (expected)\n'
 
-# Advisory publish-check: zero provider writes, no enforcement claim,
-# and the evaluation is recorded in the ledger with no publication
-# reference (R8/R9).
 AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli publish-check --repo synth-org/synth-repo --pr 7 \
+  ./scripts/axiom publish-check --repo synth-org/synth-repo --pr 7 \
     --ledger "$gate_ledger" > "$gate_out"
-printf 'publish-check (advisory): exit 0 (expected)\\n'
+printf 'publish-check (advisory): exit 0 (expected)\n'
 grep -q ':report/mode :advisory' "$gate_out" \
-  || { printf 'publish-check: expected advisory mode\\n' >&2; exit 1; }
+  || { printf 'publish-check: expected advisory mode\n' >&2; exit 1; }
 grep -q ':report/provider-writes 0' "$gate_out" \
-  || { printf 'publish-check: expected zero provider writes\\n' >&2; exit 1; }
+  || { printf 'publish-check: expected zero provider writes\n' >&2; exit 1; }
 grep -q ':report/enforcement-claimed false' "$gate_out" \
-  || { printf 'publish-check: expected no enforcement claim\\n' >&2; exit 1; }
+  || { printf 'publish-check: expected no enforcement claim\n' >&2; exit 1; }
 grep -q ':checks/create-run' "$gate_out" \
-  && { printf 'publish-check advisory: unexpected provider write\\n' >&2; exit 1; }
-printf 'publish-check: advisory report, zero writes, no enforcement claim (expected)\\n'
-./scripts/clj -m axiom.cli replay --ledger "$gate_ledger" > "$gate_replay_out"
+  && { printf 'publish-check advisory: unexpected provider write\n' >&2; exit 1; }
+printf 'publish-check: advisory report, zero writes, no enforcement claim (expected)\n'
+./scripts/axiom replay --ledger "$gate_ledger" > "$gate_replay_out"
 grep -q ':gate-decisions' "$gate_replay_out" \
-  || { printf 'replay: expected the recorded advisory gate evaluation\\n' >&2; exit 1; }
+  || { printf 'replay: expected the recorded advisory gate evaluation\n' >&2; exit 1; }
 grep -q ':gate/decision :allow' "$gate_replay_out" \
-  || { printf 'replay: expected the recorded :allow decision\\n' >&2; exit 1; }
+  || { printf 'replay: expected the recorded :allow decision\n' >&2; exit 1; }
 grep -q ':reproduced? true' "$gate_replay_out" \
-  || { printf 'replay: expected the reproduced decision\\n' >&2; exit 1; }
-printf 'replay: advisory evaluation recorded in the ledger (expected)\\n'
+  || { printf 'replay: expected the reproduced decision\n' >&2; exit 1; }
+printf 'replay: advisory evaluation recorded in the ledger (expected)\n'
 
-# Enforcement publish-check through the fake Checks API: the run is
-# created (fake), the decision is recorded with its evaluator-bound
-# publication reference, and replay reproduces it.
 rm -f "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm"
 AXIOM_GATE_FIXTURES="$gate_enforce_fixtures" \
-  ./scripts/clj -m axiom.cli publish-check --repo synth-org/synth-repo --pr 7 \
+  ./scripts/axiom publish-check --repo synth-org/synth-repo --pr 7 \
     --ledger "$gate_ledger" > "$gate_out"
-printf 'publish-check (enforcement): exit 0 (expected)\\n'
+printf 'publish-check (enforcement): exit 0 (expected)\n'
 grep -q ':publish/api :fake-checks-api' "$gate_out" \
-  || { printf 'publish-check: expected the fake Checks API\\n' >&2; exit 1; }
+  || { printf 'publish-check: expected the fake Checks API\n' >&2; exit 1; }
 grep -q ':checks/mode :created' "$gate_out" \
-  || { printf 'publish-check: expected a created check run\\n' >&2; exit 1; }
+  || { printf 'publish-check: expected a created check run\n' >&2; exit 1; }
 grep -q ':checks/external-id "axiom-gate/' "$gate_out" \
-  || { printf 'publish-check: expected the axiom-gate external id\\n' >&2; exit 1; }
-./scripts/clj -m axiom.cli replay --ledger "$gate_ledger" > "$gate_replay_out"
+  || { printf 'publish-check: expected the axiom-gate external id\n' >&2; exit 1; }
+./scripts/axiom replay --ledger "$gate_ledger" > "$gate_replay_out"
 grep -q ':gate/decision :allow' "$gate_replay_out" \
-  || { printf 'replay: expected the recorded :allow decision\\n' >&2; exit 1; }
+  || { printf 'replay: expected the recorded :allow decision\n' >&2; exit 1; }
 grep -q ':reproduced? true' "$gate_replay_out" \
-  || { printf 'replay: expected the reproduced decision\\n' >&2; exit 1; }
-GATE_DB="$gate_ledger" ./scripts/clj -e '
-(require (quote [axiom.store :as store]))
-(let [handle (store/open! (System/getenv "GATE_DB") {:create false :migrate false})]
-  (try
-    (let [payloads (map :payload (store/read-range handle 0 0))
-          pub (:decision/publication (first payloads))]
-      (assert (= "synth-evaluator" (:publication/evaluator pub))
-              "expected the evaluator-bound publication reference")
-      (assert (some? (:publication/run-id pub)) "expected a run id")
-      (println "publication reference bound to synth-evaluator"))
-    (finally (store/close! handle))))' > "$gate_policy_out"
+  || { printf 'replay: expected the reproduced decision\n' >&2; exit 1; }
+./scripts/sbcl --script scripts/check-ledger-helper.lisp verify-0005-pub "$gate_ledger" > "$gate_policy_out"
 grep -q 'publication reference bound to synth-evaluator' "$gate_policy_out" \
-  || { printf 'ledger: expected the evaluator-bound publication reference\\n' >&2; exit 1; }
-printf 'publish-check: fake publication recorded with evaluator-bound reference (expected)\\n'
+  || { printf 'ledger: expected the evaluator-bound publication reference\n' >&2; exit 1; }
+printf 'publish-check: fake publication recorded with evaluator-bound reference (expected)\n'
 
-# policy-approve: v1 approved, v2 supersedes v1, replay shows both
-# governance events in order.
 AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli policy-approve \
+  ./scripts/axiom policy-approve \
     --policy examples/synthetic-gate/policy-approve-v1.edn \
     --approver synth-owner --ledger "$gate_ledger" > "$gate_policy_out"
-printf 'policy-approve v1: exit 0 (expected)\\n'
+printf 'policy-approve v1: exit 0 (expected)\n'
 AXIOM_GATE_FIXTURES="$gate_fixtures" \
-  ./scripts/clj -m axiom.cli policy-approve \
+  ./scripts/axiom policy-approve \
     --policy examples/synthetic-gate/policy-approve-v2.edn \
     --approver synth-owner --ledger "$gate_ledger" > "$gate_policy_out"
 grep -q ':governance/supersedes "sha256:' "$gate_policy_out" \
-  || { printf 'policy-approve v2: expected the v1 supersedes digest\\n' >&2; exit 1; }
-printf 'policy-approve: v1 approved, v2 supersedes v1 (expected)\\n'
-./scripts/clj -m axiom.cli replay --ledger "$gate_ledger" > "$gate_replay_out"
+  || { printf 'policy-approve v2: expected the v1 supersedes digest\n' >&2; exit 1; }
+printf 'policy-approve: v1 approved, v2 supersedes v1 (expected)\n'
+./scripts/axiom replay --ledger "$gate_ledger" > "$gate_replay_out"
 test "$(grep -o ':event/id "policy-approve-[0-9a-f]*"' "$gate_replay_out" | sort -u | wc -l)" -eq 2 \
-  || { printf 'replay: expected 2 distinct policy-approved governance events\\n' >&2; exit 1; }
-printf 'replay: both policy approvals recorded (expected)\\n'
-printf '0005 gates: all green, no network touched\\n'
+  || { printf 'replay: expected 2 distinct policy-approved governance events\n' >&2; exit 1; }
+printf 'replay: both policy approvals recorded (expected)\n'
+printf '0005 gates: all green, no network touched\n'
+
+# Spec 0007 / 0008 Common Lisp meta-harness & circuit-breaker showcase gates
+for pair in dist-consensus-allow:0 dist-consensus-split-brain-deny:2 dist-consensus-missing-trace-defer:3; do
+  name=${pair%:*}
+  expected=${pair#*:}
+  actual=0
+  ./scripts/axiom evaluate --input "examples/synthetic-meta-harness/$name.axl" >/dev/null || actual=$?
+  if test "$actual" -ne "$expected"; then
+    printf 'evaluate %s: expected exit %s, got %s\n' "$name" "$expected" "$actual" >&2
+    exit 1
+  fi
+  printf 'evaluate %s: exit %s (expected)\n' "$name" "$actual"
+done
+./scripts/axiom lower-v1 --input examples/synthetic-meta-harness/v1-lowered-allow.axl > "$cl_lowered"
+./scripts/axiom evaluate --input "$cl_lowered" \
+  | grep -q 'sha256:070bc167500b6b1300e3c15022b845b8b5ed2926bd9d4de3e8d70d4670ef50a2' \
+  || { printf 'lower-v1: expected pinned Spec 0001 decision/id match\n' >&2; exit 1; }
+printf 'lower-v1: pinned Spec 0001 decision/id verified\n'
+./scripts/axiom query --input examples/synthetic-meta-harness/dist-consensus-split-brain-deny.axl \
+  --goal '[:two-leaders 7]' --format json >/dev/null
+./scripts/axiom scaffold --template distributed-systems --project-id synth-scaffold-1 > "$cl_scaffold"
+./scripts/axiom validate --input "$cl_scaffold" >/dev/null
+./examples/circuit-breaker/run-walkthrough.sh >/dev/null
+printf 'circuit-breaker showcase: 5-stage walkthrough verified\n'
+printf '0007/0008 gates: native Common Lisp binary, meta-harness, and cutover checks green\n'

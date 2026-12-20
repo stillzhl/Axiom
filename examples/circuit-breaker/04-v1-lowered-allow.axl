@@ -1,0 +1,67 @@
+;;; Stage 4: Spec-0001 v1 scenario lowered cleanly from .axl via `axiom lower-v1`.
+;;; Evaluates cleanly under the Spec-0001 v1 kernel (`./scripts/axiom evaluate`)
+;;; over circuit-breaker scope.
+
+(let [contract
+      {:schema/version 1
+       :project/id "circuit-breaker-demo"
+       :specs
+       [(defspec "S-CB-001"
+          "sha256:89f79c9acc0417f04663d20456bdd41fcfa58585372a31073c4fdfb1e6a974a7"
+          :accepted
+          :approval "synth-cb-owner-approval")]
+       :tasks
+       [(deftask "T-CB-001"
+          :spec "S-CB-001"
+          :depends-on #{}
+          :scope #{"examples/circuit-breaker/src/"}
+          :obligations #{"O-CB-UNIT"})]
+       :obligations
+       [(defobligation "O-CB-UNIT" :test-suite
+          :suite "cb-unit"
+          :profile "py312")]}
+      policy
+      {:schema/version 1
+       :accepted-states #{:accepted :verified}
+       :producers #{"synth-cb-runner"}
+       :recipe-digest "sha256:5122ca2cc19ad1e61e2c988b1ebf987fab9af381240cc367d817e78286eb6703"
+       :max-age-seconds 300}
+      c-dig (canonical-digest contract)
+      p-dig (canonical-digest policy)
+      r-dig (get policy :recipe-digest)
+      candidate
+      {:repository "circuit-breaker-demo"
+       :base "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+       :head "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+       :tested-commit "cccccccccccccccccccccccccccccccccccccccc"
+       :tested-tree "dddddddddddddddddddddddddddddddddddddddd"
+       :contract-digest c-dig
+       :policy-digest p-dig
+       :recipe-digest r-dig}]
+  (lower-v1-scenario
+   :contract contract
+   :policy policy
+   :candidate candidate
+   :events
+   [{:id "ev-cb-001"
+     :type :evidence
+     :payload
+     {:observed-at 1000
+      :producer "synth-cb-runner"
+      :recipe-digest r-dig
+      :candidate candidate
+      :obligation "O-CB-UNIT"
+      :result :pass
+      :suite "cb-unit"
+      :attempt 1
+      :profile "py312"}}]
+   :task "T-CB-001"
+   :now 1100
+   :changes
+   {:complete? true
+    :files
+    [{:kind :modify
+      :old-path "examples/circuit-breaker/src/circuit_breaker.py"
+      :new-path "examples/circuit-breaker/src/circuit_breaker.py"
+      :old-mode "100644"
+      :new-mode "100644"}]}))
