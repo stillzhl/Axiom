@@ -1,7 +1,7 @@
 # 0009 — Verification Record
 
-Status: Accepted (`2026-12-20`) — spec-acceptance baseline verified;
-implementation gates `G1`–`G6` remain pending.
+Status: Verified (`2026-12-20`) — all implementation gates `G1`–`G6` passed
+across `ubuntu-24.04` and `macos-15` CI.
 
 ## Spec acceptance evidence — 2026-12-20
 
@@ -39,12 +39,30 @@ Observed verification results (Ubuntu 24.04, `SBCL 2.2.9.debian`,
 - Spec acceptance gates in [acceptance.md](acceptance.md) — all checked;
   implementation gates `G1`–`G6` remain unchecked/pending.
 
+## Implementation verification evidence — 2026-12-20 (`T1`–`T6`)
+
+Implemented under the owner's `2026-12-19` autonomous swarm instruction
+(`feat/0009-agent-workflow-bridges`):
+
+- **Cold rebuild + full `./scripts/check` (Ubuntu 24.04, `SBCL 2.2.9.debian`, `libsqlite3-0`)**:
+  - `rm -rf .cache/cl-test-fasl .cache/cl-fasl .cache/cl-out && ./scripts/check` -> exit `0`, zero SBCL warnings/style-warnings.
+  - `CL Test Summary: 44 passed, 0 failed (1315 assertions)` (40 prior Spec `0001`–`0008` suites + 4 new Spec `0009` suites in `test/spec-0009-bridges-test.lisp`).
+  - Pinned Spec `0001` `lower-v1` decision digest (`sha256:070bc167500b6b1300e3c15022b845b8b5ed2926bd9d4de3e8d70d4670ef50a2`) unchanged.
+  - `spec0004-static-get-only-and-zero-socket-scans` passed with `"ingest.lisp"` in the pure-core scan list; `axexec:kernel-path-p` protects `"src/ingest.lisp"`.
+  - Spec `0009` CLI `ingest` (`junit-xml`, `go-test-json`, `jsonl-facts`, `--ledger` + `replay`), `agent-gate` (`generic` and `claude-stop-hook` JSON with `directive-match-p` redaction), all 5 `scaffold` templates + `lang-spec`, `integrations/claude-code/stop-hook.sh`, `integrations/claude-code/settings.example.json`, and `action.yml` YAML validation all passed.
+- **Offline `action.yml` & `stop-hook.sh` smoke tests**:
+  - Verified `action.yml` Step 1 + Step 2 against a local `file://` mirror archive + `SHA256SUMS` across blank/`latest`/tampered failures and `validate`/`evaluate`/`gate` runs (`$GITHUB_OUTPUT` + `$GITHUB_STEP_SUMMARY`).
+  - Verified `integrations/claude-code/stop-hook.sh` across exits `0`/`2`/`3`/`4`/`5`/missing-binary in default and `--strict-exit` modes.
+- **Remote GitHub Actions CI (`axiom-check`, PR #51 runs `50585415988` & `50585419619`)**:
+  - `verify` (`ubuntu-24.04`, full `./scripts/check`) — **pass** (33s / 39s).
+  - `verify-macos` (`macos-15`, `./scripts/sbcl --script test/run-tests.lisp`, 44 suites / 1,315 assertions) — **pass** (17s / 22s).
+- **Repository hygiene**:
+  - `git diff LICENSE` — empty (MIT license preserved intact).
+  - `git diff --check` — exit `0`.
+  - Consumer-neutral scan across all Spec `0009` files — clean.
+
 ## Honest Limits
 
-- Spec `0009` implementation (`T1`–`T6`) has not begun; no `G1`–`G6` gate is
-  claimed satisfied.
-- The `macos-15` release smoke check verifies native compilation, `.axl`
-  evaluation/querying, and SQLite replay, while full macOS `test/run-tests.lisp`
-  CI parity remains tracked under Spec `0009` `R5` / `T6`.
+- No independent human review is claimed from automated execution.
 - Broader milestones `M0` and `M6` remain `In progress` and are not claimed
   `Complete` or `Verified`.

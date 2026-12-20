@@ -28,6 +28,13 @@
     ("unknown" "Kleene K3 unknown: missing observations, stale/untrusted evidence, or incomplete domain.")
     ("violated" "Kleene K3 false: counterexample found, invariant falsified, or scope boundary violated.")))
 
+(defun scaffold-templates-catalog ()
+  '(("distributed-systems" "Consensus and cluster invariants with deterministic simulation and partition fault matrix.")
+    ("default" "Minimal single-task unit-test meta-harness starter.")
+    ("state-machine" "Lifecycle transition invariants, single-flight guards, simulation, and delivery fault matrix.")
+    ("api-authz" "Multi-tenant authorization isolation invariants and property-testing obligations.")
+    ("db-migration" "Schema migration safety rules, destructive-DDL guard, and rollback rehearsal Horn goal.")))
+
 (defun is-v2-harness-p (val)
   (and (axv:ax-map-p val)
        (let ((sv (axv:ax-map-get-kw val "schema/version")))
@@ -898,6 +905,105 @@
      :obligations #{\"ob-unit\"})]
   :events [])
 " project-id project-id))
+    ((string= template "state-machine")
+     (format nil
+";;; Axiom Meta-Harness Starter: ~A (state-machine template)
+(defharness ~S
+  :specs [(defspec \"spec-state-machine\" \"r1\" :verified)]
+  :required-observations #{:sm/transition-trace :sm/fault-log}
+  :obligations
+  (into [(defobligation \"ob-valid-transitions\" :trace-invariant
+           :invariant :valid-transitions-only)
+         (defobligation \"ob-sm-sim\" :simulation
+           :suite \"sm-sim\"
+           :profile \"deterministic\"
+           :min-seeds 100)]
+        (deffault-matrix \"fm-delivery\"
+          {:faults [:timeout :duplicate-delivery]
+           :topologies [:single-node]
+           :durations [30]
+           :suite \"sm-faults\"
+           :profile \"resilience\"}))
+  :rules
+  [(defrule bad-transition [:illegal-transition ?tx ?from ?to] :-
+     [:transition ?tx ?from ?to]
+     [:forbidden-transition ?from ?to])]
+  :invariants
+  [(definvariant valid-transitions-only
+     [:forall [?tx :transition-id]
+       (not [:illegal-transition ?tx ?_ ?_])]
+     :severity :deny)]
+  :tasks
+  [(deftask \"t-state-machine\"
+     :spec \"spec-state-machine\"
+     :scope #{\"src/\"}
+     :obligations #{\"ob-valid-transitions\" \"ob-sm-sim\"
+                    \"fm-delivery-0\" \"fm-delivery-1\"})]
+  :events [])
+" project-id project-id))
+    ((string= template "api-authz")
+     (format nil
+";;; Axiom Meta-Harness Starter: ~A (api-authz template)
+(defharness ~S
+  :specs [(defspec \"spec-authz\" \"r1\" :verified)]
+  :required-observations #{:authz/access-trace}
+  :obligations
+  [(defobligation \"ob-tenant-isolation\" :trace-invariant
+     :invariant :strict-tenant-isolation)
+   (defobligation \"ob-authz-prop\" :property
+     :suite \"authz-prop\"
+     :profile \"randomized\"
+     :min-seeds 100)]
+  :rules
+  [(defrule cross-tenant [:tenant-leak ?req ?actor-tenant ?resource-tenant] :-
+     [:access-granted ?req ?actor-tenant ?resource-tenant]
+     [:not= ?actor-tenant ?resource-tenant])]
+  :invariants
+  [(definvariant strict-tenant-isolation
+     [:forall [?req :access-request]
+       (not [:tenant-leak ?req ?_ ?_])]
+     :severity :deny)]
+  :tasks
+  [(deftask \"t-authz\"
+     :spec \"spec-authz\"
+     :scope #{\"src/\"}
+     :obligations #{\"ob-tenant-isolation\" \"ob-authz-prop\"})]
+  :events [])
+" project-id project-id))
+    ((string= template "db-migration")
+     (format nil
+";;; Axiom Meta-Harness Starter: ~A (db-migration template)
+(defharness ~S
+  :specs [(defspec \"spec-db-migration\" \"r1\" :verified)]
+  :required-observations #{:db/migration-trace}
+  :obligations
+  [(defobligation \"ob-no-unguarded-ddl\" :trace-invariant
+     :invariant :no-unguarded-ddl)
+   (defobligation \"ob-rollback-rehearsal\" :horn-goal
+     :goal [:rollback-verified \"mig-1\"])
+   (defobligation \"ob-migration-tests\" :test-suite
+     :suite \"migration-suite\"
+     :profile \"default\")]
+  :rules
+  [(defrule unguarded-ddl [:unsafe-ddl ?step ?op] :-
+     [:ddl-op ?step ?op :destructive]
+     (not [:ddl-approved ?step]))
+   (defrule rollback-rehearsed [:rollback-verified ?mig] :-
+     [:db/migration-trace ?mig]
+     [:migration-rehearsed ?mig :up-down-ok])]
+  :invariants
+  [(definvariant no-unguarded-ddl
+     [:forall [?step :migration-step]
+       (not [:unsafe-ddl ?step ?_])]
+     :severity :deny)]
+  :tasks
+  [(deftask \"t-migration\"
+     :spec \"spec-db-migration\"
+     :scope #{\"src/\" \"migrations/\"}
+     :obligations #{\"ob-no-unguarded-ddl\" \"ob-rollback-rehearsal\"
+                    \"ob-migration-tests\"})]
+  :events [])
+" project-id project-id))
     (t (axv:invalid! "Unknown scaffold template"
                      (axv:ax-map-of "template" (axv:make-ax-str template))))))
 
@@ -942,4 +1048,196 @@
    "dsl-macros" (catalog-entries->ax-vec (axl:dsl-macros-catalog) "name" "doc" "signature")
    "obligation-kinds" (catalog-entries->ax-vec (obligation-kinds-catalog) "kind" "doc")
    "truth-values" (catalog-entries->ax-vec (truth-values-catalog) "truth" "doc")
+   "scaffold-templates" (catalog-entries->ax-vec (scaffold-templates-catalog) "template" "doc")
    "schemas" (schemas->ax-vec)))
+
+;;; ------------------------------------------------------------------
+;;; Spec 0009 Coding-Agent Stop-Gate Projection
+
+(defun take-at-most (lst n)
+  (loop for item in lst
+        for i from 0 below n
+        collect item))
+
+(defun sanitize-untrusted-value (val redact-pred counter-box)
+  (cond
+    ((null val) nil)
+    ((axv:ax-str-p val)
+     (if (and redact-pred (funcall redact-pred (axv:ax-str-val val)))
+         (progn
+           (incf (car counter-box))
+           (axv:make-ax-str "[redacted:prompt-escape]"))
+         val))
+    ((axv:ax-vec-p val)
+     (axv:seq->ax-vec
+      (loop for item across (axv:ax-vec-items val)
+            collect (sanitize-untrusted-value item redact-pred counter-box))))
+    ((axv:ax-list-p val)
+     (axv:seq->ax-list
+      (loop for item across (axv:ax-list-items val)
+            collect (sanitize-untrusted-value item redact-pred counter-box))))
+    ((axv:ax-set-p val)
+     (axv:seq->ax-set
+      (loop for item across (axv:ax-set-items val)
+            collect (sanitize-untrusted-value item redact-pred counter-box))))
+    ((axv:ax-map-p val)
+     (axv:pairs->ax-map
+      (loop for (k . v) across (axv:ax-map-entries val)
+            collect (cons (sanitize-untrusted-value k redact-pred counter-box)
+                          (sanitize-untrusted-value v redact-pred counter-box)))))
+    (t val)))
+
+(defun verdict->exit-code (verdict-kw)
+  (cond
+    ((axv:kw-is verdict-kw nil "allow") 0)
+    ((axv:kw-is verdict-kw nil "deny") 2)
+    (t 3)))
+
+(defun extract-eligible-next-tasks (next-rep max-items)
+  (let* ((elig (axv:ax-map-get-kw next-rep "eligible"))
+         (ids (when (axv:ax-vec-p elig)
+                (loop for entry across (axv:ax-vec-items elig)
+                      for res = (and (axv:ax-map-p entry) (axv:ax-map-get-kw entry "result"))
+                      for tid = (and (axv:ax-map-p entry) (axv:ax-map-get-kw entry "task"))
+                      when (and (axv:ax-str-p tid)
+                                (not (axv:kw-is res nil "allow")))
+                        collect tid))))
+    (axv:seq->ax-vec (take-at-most ids max-items))))
+
+(defun partition-violated-first (items truth-key)
+  (let ((violated nil)
+        (others nil))
+    (dolist (it items)
+      (if (axv:kw-is (axv:ax-map-get-kw it truth-key) nil "violated")
+          (push it violated)
+          (push it others)))
+    (nconc (nreverse violated) (nreverse others))))
+
+(defun build-claude-stop-reason (exit-code verdict-kw dec-id-str n-blocking n-counterexamples n-missing)
+  (if (zerop exit-code)
+      (format nil "Axiom gate allowed (decision/id=~A)" dec-id-str)
+      (let ((vstr (or (kw-name-str verdict-kw) "defer")))
+        (if (plusp n-missing)
+            (format nil
+                    "Axiom gate ~A (exit ~D): ~D blocking obligation(s), ~D counterexample(s), ~D missing observation(s); supply missing observations or run `axiom query` to inspect proofs."
+                    vstr exit-code n-blocking n-counterexamples n-missing)
+            (format nil
+                    "Axiom gate ~A (exit ~D): ~D blocking obligation(s), ~D counterexample(s), ~D missing observation(s); run `axiom query` to inspect derivation proofs."
+                    vstr exit-code n-blocking n-counterexamples n-missing)))))
+
+(defun project-agent-gate (scenario-or-harness &key (protocol :generic) (max-items 20) redact-pred)
+  (unless (member protocol '(:generic :claude-stop-hook) :test #'eq)
+    (axv:invalid! "Unsupported agent-gate protocol"
+                  (axv:ax-map-of "protocol"
+                                 (axv:make-ax-str (if (symbolp protocol)
+                                                      (string-downcase (symbol-name protocol))
+                                                      (format nil "~A" protocol))))))
+  (unless (and (integerp max-items) (plusp max-items))
+    (axv:invalid! "Invalid max-items for agent-gate" nil))
+  (let ((counter-box (list 0)))
+    (multiple-value-bind (verdict-kw decision-id all-blocking all-counterexamples
+                          missing-obs-vec next-tasks-vec q-claim-count limitations)
+        (if (is-v2-harness-p scenario-or-harness)
+            (let* ((dec (evaluate-harness scenario-or-harness))
+                   (nxt (next-harness scenario-or-harness))
+                   (verdict (axv:ax-map-get-kw dec "verdict"))
+                   (dec-id (axv:ax-map-get-kw dec "decision/id"))
+                   (obs-vec (axv:ax-map-get-kw dec "obligations"))
+                   (raw-blocking
+                     (when (axv:ax-vec-p obs-vec)
+                       (loop for ob across (axv:ax-vec-items obs-vec)
+                             for tr = (axv:ax-map-get-kw ob "obligation/truth")
+                             unless (axv:kw-is tr nil "satisfied")
+                               collect (sanitize-untrusted-value
+                                        (axv:ax-map-of
+                                         "id" (or (axv:ax-map-get-kw ob "obligation/id") axv:+nil+)
+                                         "kind" (or (axv:ax-map-get-kw ob "obligation/kind") axv:+nil+)
+                                         "truth" (or tr axv:+nil+)
+                                         "reason" (or (axv:ax-map-get-kw ob "obligation/reason") axv:+nil+))
+                                        redact-pred counter-box))))
+                   (blocking (partition-violated-first raw-blocking "truth"))
+                   (inv-ctrs-vec (axv:ax-map-get-kw dec "counterexamples"))
+                   (inv-ctrs
+                     (when (axv:ax-vec-p inv-ctrs-vec)
+                       (loop for ce across (axv:ax-vec-items inv-ctrs-vec)
+                             collect (sanitize-untrusted-value ce redact-pred counter-box))))
+                   (ob-ctrs
+                     (when (axv:ax-vec-p obs-vec)
+                       (loop for ob across (axv:ax-vec-items obs-vec)
+                             for ob-id = (or (axv:ax-map-get-kw ob "obligation/id") axv:+nil+)
+                             for ctrs = (axv:ax-map-get-kw ob "obligation/counterexamples")
+                             when (axv:ax-vec-p ctrs)
+                               append (loop for ce across (axv:ax-vec-items ctrs)
+                                            collect (sanitize-untrusted-value
+                                                     (axv:ax-map-of "source" ob-id
+                                                                    "detail" ce)
+                                                     redact-pred counter-box)))))
+                   (all-ctrs (append inv-ctrs ob-ctrs))
+                   (miss-obs (or (axv:ax-map-get-kw dec "missing-observations") (axv:ax-vec-of)))
+                   (next-tks (extract-eligible-next-tasks nxt max-items))
+                   (q-claims (or (axv:ax-map-get-kw dec "quarantined-claims") (axv:ax-vec-of)))
+                   (lims (or (axv:ax-map-get-kw dec "limitations") +report-limitations+)))
+              ;; Sanitize quarantined claims for counting only; never forward raw claim text.
+              (sanitize-untrusted-value q-claims redact-pred counter-box)
+              (values verdict dec-id blocking all-ctrs miss-obs next-tks
+                      (axv:ax-count q-claims) lims))
+            (let* ((dec (axk1:evaluate scenario-or-harness))
+                   (nxt (axk1:next-report scenario-or-harness))
+                   (verdict (axv:ax-map-get-kw dec "result"))
+                   (dec-id (axv:ax-map-get-kw dec "decision/id"))
+                   (rules-vec (axv:ax-map-get-kw dec "rules"))
+                   (raw-blocking
+                     (when (axv:ax-vec-p rules-vec)
+                       (loop for r across (axv:ax-vec-items rules-vec)
+                             for st = (axv:ax-map-get-kw r "status")
+                             unless (axv:kw-is st nil "satisfied")
+                               collect (sanitize-untrusted-value
+                                        (axv:ax-map-of
+                                         "rule" (or (axv:ax-map-get-kw r "rule") axv:+nil+)
+                                         "subject" (or (axv:ax-map-get-kw r "subject") axv:+nil+)
+                                         "status" (or st axv:+nil+)
+                                         "reason" (or (axv:ax-map-get-kw r "reason") axv:+nil+))
+                                        redact-pred counter-box))))
+                   (blocking (partition-violated-first raw-blocking "status"))
+                   (events-vec (axv:ax-map-get-kw scenario-or-harness "events"))
+                   (v1-claims
+                     (when (axv:ax-vec-p events-vec)
+                       (loop for ev across (axv:ax-vec-items events-vec)
+                             when (and (axv:ax-map-p ev)
+                                       (axv:kw-is (axv:ax-map-get-kw ev "type") nil "claim"))
+                               collect ev)))
+                   (next-tks (extract-eligible-next-tasks nxt max-items))
+                   (lims (or (axv:ax-map-get-kw dec "limitations") +report-limitations+)))
+              ;; Sanitize v1 claims for counting only; never forward raw claim text.
+              (sanitize-untrusted-value (axv:seq->ax-vec v1-claims) redact-pred counter-box)
+              (values verdict dec-id blocking nil (axv:ax-vec-of) next-tks
+                      (length v1-claims) lims)))
+      (let* ((exit-code (verdict->exit-code verdict-kw))
+             (bounded-blocking (axv:seq->ax-vec (take-at-most all-blocking max-items)))
+             (bounded-ctrs (axv:seq->ax-vec (take-at-most all-counterexamples max-items)))
+             (generic-map
+               (axv:ax-map-of
+                "protocol" (axv:kw (if (eq protocol :claude-stop-hook) "claude-stop-hook" "generic"))
+                "verdict" verdict-kw
+                "exit-code" (axv:make-ax-int exit-code)
+                "decision/id" decision-id
+                "blocking-obligations" bounded-blocking
+                "counterexamples" bounded-ctrs
+                "missing-observations" missing-obs-vec
+                "next-tasks" next-tasks-vec
+                "quarantined-claims" (axv:make-ax-int q-claim-count)
+                "redacted-strings" (axv:make-ax-int (car counter-box))
+                "limitations" limitations)))
+        (if (eq protocol :generic)
+            (values exit-code generic-map)
+            (let* ((dec-id-str (if (axv:ax-str-p decision-id) (axv:ax-str-val decision-id) ""))
+                   (reason-str (build-claude-stop-reason
+                                exit-code verdict-kw dec-id-str
+                                (length all-blocking)
+                                (length all-counterexamples)
+                                (axv:ax-count missing-obs-vec))))
+              (values exit-code
+                      (axv:ax-map-of
+                       "decision" (axv:make-ax-str (if (zerop exit-code) "approve" "block"))
+                       "reason" (axv:make-ax-str reason-str)
+                       "axiom" generic-map))))))))

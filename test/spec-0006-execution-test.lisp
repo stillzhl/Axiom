@@ -352,7 +352,7 @@
  :task/class :task-class/standard
  :task/scope {:scope/path-prefixes [\"docs/\"]}
  :task/capabilities {:capability/read-file true :capability/write-file #{\"docs/\"}}
- :task/pinned-recipe [\"/usr/bin/test\" \"-f\" \"docs/out.txt\"]
+ :task/pinned-recipe [\"/bin/test\" \"-f\" \"docs/out.txt\"]
  :task/fake-script [{:fake/kind :proposal
                      :fake/proposal {:proposal/actions [{:action/kind :action/write-file
                                                          :action/capability :capability/write-file
@@ -365,7 +365,7 @@
  :task/class :task-class/standard
  :task/scope {:scope/path-prefixes [\"docs/\"]}
  :task/capabilities {:capability/read-file true :capability/write-file #{\"docs/\"}}
- :task/pinned-recipe [\"/usr/bin/test\" \"-f\" \"docs/out.txt\"]
+ :task/pinned-recipe [\"/bin/test\" \"-f\" \"docs/out.txt\"]
  :task/fake-script [{:fake/kind :proposal
                      :fake/proposal {:proposal/actions [{:action/kind :action/write-file
                                                          :action/capability :capability/write-file
@@ -404,7 +404,7 @@
 set -euo pipefail
 mkdir -p docs
 printf 'verified content\\n' > docs/out.txt
-DIG=$(sha256sum docs/out.txt | awk '{print \"sha256:\" $1}')
+DIG=$((sha256sum docs/out.txt 2>/dev/null || shasum -a 256 docs/out.txt) | awk '{print \"sha256:\" $1}')
 printf '{:proposal/actions [{:action/kind :action/write-file :action/capability :capability/write-file :action/path \"docs/out.txt\" :action/content-digest \"%s\"}]}\\n' \"$DIG\"
 ")
       (axfs:write-file-utf8
@@ -424,7 +424,7 @@ printf '{:proposal/actions [{:action/kind :action/write-file :action/capability 
  :task/capabilities {:capability/read-file true :capability/write-file #{\"docs/\"}}
  :task/seed-dir ~S
  :agent/argv [~S]
- :task/pinned-recipe [\"/usr/bin/test\" \"-f\" \"docs/out.txt\"]
+ :task/pinned-recipe [\"/bin/test\" \"-f\" \"docs/out.txt\"]
  :budget/max-cost 60000 :budget/max-attempts 3 :budget/max-wall-seconds 60}"
                        seed-dir script-path)))
         (let ((ok-res (axsup:run-task (m "task/definition" (s (make-def worker-ok)) "task/adapter" (s "process"))))

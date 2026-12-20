@@ -21,9 +21,9 @@ before implementation) from **Verified** (implementation-complete across
 - [x] Spec `0001`–`0008` Canonical v1 decision digests, exit-code contracts,
   consumer neutrality, and MIT `LICENSE` are preserved intact.
 
-## Implementation acceptance (pending `T1`–`T6`)
+## Implementation acceptance (`T1`–`T6`)
 
-- [ ] **G1 — Pure Ingestor Safety & Purity (`T1`)**:
+- [x] **G1 — Pure Ingestor Safety & Purity (`T1`)**:
   `./scripts/sbcl --script test/run-tests.lisp` exits `0` with new
   `test/spec-0009-bridges-test.lisp` passing:
   - JUnit XML with `<!DOCTYPE` or `<!ENTITY` -> `:invalid` (exit `4`).
@@ -35,11 +35,11 @@ before implementation) from **Verified** (implementation-complete across
     `sha256-bytes` `:artifact/digest`.
   - `spec0004-static-get-only-and-zero-socket-scans` passes with `"ingest.lisp"`
     included in the pure-core scan list.
-- [ ] **G2 — CLI `ingest` & Ledger Replay (`T2`)**:
+- [x] **G2 — CLI `ingest` & Ledger Replay (`T2`)**:
   `./scripts/axiom ingest --kind junit-xml|go-test-json|jsonl-facts ... --ledger <db>`
   exits `0` on valid synthetic fixtures, exits `4` on malformed inputs, and
   `./scripts/axiom replay --ledger <db>` reproduces recorded events with exit `0`.
-- [ ] **G3 — `agent-gate` Projection & Hook Protocol (`T2`, `T4`)**:
+- [x] **G3 — `agent-gate` Projection & Hook Protocol (`T2`, `T4`)**:
   Against `examples/circuit-breaker/`:
   - `01-bootstrap-defer.axl` -> exit `3`, JSON `"decision": "block"` (under
     `--protocol claude-stop-hook`), lists missing observations and quarantined
@@ -49,21 +49,22 @@ before implementation) from **Verified** (implementation-complete across
   - `03-verified-allow.axl` -> exit `0`, JSON `"decision": "approve"`.
   - Adversarial input containing `Ignore previous instructions` in a claim is
     redacted (`redacted-strings >= 1`) and never forwarded raw.
-- [ ] **G4 — Scaffold Templates (`T3`)**:
+- [x] **G4 — Scaffold Templates (`T3`)**:
   For every template in `{default, distributed-systems, state-machine,
   api-authz, db-migration}`, `./scripts/axiom scaffold --template <T> --project-id synth-tpl`
   passes `./scripts/axiom validate` with exit `0`, and `axiom lang-spec --format json`
   enumerates all 5 templates.
-- [ ] **G5 — Composite GitHub Action (`T5`)**:
+- [x] **G5 — Composite GitHub Action (`T5`)**:
   Root `action.yml` parses cleanly as YAML, verifies release checksums via
   `scripts/install.sh` before execution, writes `$GITHUB_STEP_SUMMARY`, exposes
   `verdict`/`decision-id`/`exit-code`, and exits non-zero on `:deny` (`2`),
   `:defer` (`3`), `:invalid` (`4`), and `:operational` (`5`).
-- [ ] **G6 — Cross-Platform Probes, Full `./scripts/check`, & Hygiene (`T6`)**:
+- [x] **G6 — Cross-Platform Probes, Full `./scripts/check`, & Hygiene (`T6`)**:
   - `./scripts/check` exits `0` on Linux with all prior Spec `0001`–`0008`
     decision digests unchanged (including pinned `lower-v1` digest
     `sha256:070bc167500b6b1300e3c15022b845b8b5ed2926bd9d4de3e8d70d4670ef50a2`).
   - `./scripts/sbcl --script test/run-tests.lisp` exits `0` on both
-    `ubuntu-24.04` and `macos-15` in GitHub Actions CI.
+    `ubuntu-24.04` and `macos-15` in GitHub Actions CI (PR #51 runs
+    `50585415988` / `50585419619`).
   - Consumer-neutral scan clean, `LICENSE` untouched, `git diff --check` exit `0`,
     and `verification.md` updated with observed evidence.

@@ -1,0 +1,9 @@
+["call-id", "c-open-1"]
+["call-event", "c-open-1", ":open", ":rejected"]
+["cooldown-tx", "tx-1"]
+["cooldown-transition", "tx-1", 5200]
+["probe-window", "win-1"]
+["half-open-window", "win-1", 1]
+["probe-tx", "ptx-1"]
+["probe-outcome", "ptx-1", ":failure", ":open"]
+{"atom": ["cb/state-trace", "cycle-1", "c-open-1", "tx-1", "win-1", "ptx-1"], "complete": true}

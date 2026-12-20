@@ -17,6 +17,7 @@
                  "axl.lisp"
                  "logic.lisp"
                  "harness.lisp"
+                 "ingest.lisp"
                  "git.lisp"
                  "runner.lisp"
                  "github.lisp"

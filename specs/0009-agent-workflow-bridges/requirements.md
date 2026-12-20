@@ -1,16 +1,17 @@
 # 0009 — Developer & Agent Workflow Bridges
 
-Status: Accepted (`2026-12-20`) — requirements, design, tasks, and acceptance
-gates are recorded. Implementation (`T1`–`T6`) is pending. See
+Status: Verified (`2026-12-20`) — all `T1`–`T6` tasks and `G1`–`G6` acceptance
+gates passed on `ubuntu-24.04` and `macos-15`. See
 [acceptance.md](acceptance.md) and [verification.md](verification.md).
 
-Authority: The repository owner's `2026-12-19` instruction ("All these 3 in
-sequence") authorizes drafting Spec `0009` to cover Phase 2 developer and
-coding-agent workflow bridges (pure test/trace ingestion, coding-agent
-stop-gate projection and integration packs, reusable composite GitHub Action,
-practical `.axl` domain scaffold templates, and cross-platform POSIX probe
-portability) while preserving Axiom's pure-core boundary and Spec `0001`–`0008`
-verification contracts.
+Authority: The repository owner's `2026-12-19` instructions ("All these 3 in
+sequence" and `"/swarm on the operation of this repo as you suggested
+previously autonomously"`) authorize drafting and implementing Spec `0009` to
+deliver Phase 2 developer and coding-agent workflow bridges (pure test/trace
+ingestion, coding-agent stop-gate projection and integration packs, reusable
+composite GitHub Action, practical `.axl` domain scaffold templates, and
+cross-platform POSIX probe portability) while preserving Axiom's pure-core
+boundary and Spec `0001`–`0008` verification contracts.
 
 ## Repository boundary
 

@@ -1,0 +1,10 @@
+{"Time":"2026-12-20T00:00:01Z","Action":"start","Package":"synth/breaker"}
+{"Time":"2026-12-20T00:00:01Z","Action":"run","Package":"synth/breaker","Test":"TestClosedForwards"}
+{"Time":"2026-12-20T00:00:01Z","Action":"output","Package":"synth/breaker","Test":"TestClosedForwards","Output":"=== RUN   TestClosedForwards\n"}
+{"Time":"2026-12-20T00:00:01Z","Action":"output","Package":"synth/breaker","Test":"TestClosedForwards","Output":"--- PASS: TestClosedForwards (0.00s)\n"}
+{"Time":"2026-12-20T00:00:01Z","Action":"pass","Package":"synth/breaker","Test":"TestClosedForwards","Elapsed":0.003}
+{"Time":"2026-12-20T00:00:01Z","Action":"run","Package":"synth/breaker","Test":"TestSingleFlightProbe"}
+{"Time":"2026-12-20T00:00:01Z","Action":"output","Package":"synth/breaker","Test":"TestSingleFlightProbe","Output":"--- PASS: TestSingleFlightProbe (0.00s)\n"}
+{"Time":"2026-12-20T00:00:01Z","Action":"pass","Package":"synth/breaker","Test":"TestSingleFlightProbe","Elapsed":0.004}
+{"Time":"2026-12-20T00:00:01Z","Action":"output","Package":"synth/breaker","Output":"PASS\n"}
+{"Time":"2026-12-20T00:00:01Z","Action":"pass","Package":"synth/breaker","Elapsed":0.012}

@@ -51,6 +51,7 @@
                     "src/axl.lisp"
                     "src/logic.lisp"
                     "src/harness.lisp"
+                    "src/ingest.lisp"
                     "src/git.lisp"
                     "src/runner.lisp"
                     "src/github.lisp"
