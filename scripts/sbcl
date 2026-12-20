@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export LC_ALL=C.UTF-8
+if locale -a 2>/dev/null | grep -Eqi '^c\.utf-?8$'; then
+  export LC_ALL=C.UTF-8
+else
+  export LC_ALL=en_US.UTF-8
+fi
 if ! command -v sbcl >/dev/null 2>&1; then
   printf 'sbcl not found on PATH; install SBCL (e.g. apt-get install sbcl)\n' >&2
   exit 1
