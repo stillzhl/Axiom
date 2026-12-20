@@ -30,6 +30,12 @@ Observed verification results (Ubuntu 24.04, `SBCL 2.2.9.debian`,
 - `.github/workflows/release.yml` YAML validation — valid.
 - `git diff LICENSE` — empty (MIT license preserved intact).
 - `git diff --check` — exit `0`.
+- Cross-platform GitHub Actions `axiom-release` dry run (`workflow_dispatch`,
+  run `50582501906`, `v0.1.0-rc1`) after adding portable `mkdir` build-lock
+  fallback to `scripts/axiom`:
+  - `ubuntu-24.04` (`linux-x86_64`) — passed (`./scripts/check` + packaged archive + SHA-256).
+  - `ubuntu-24.04-arm` (`linux-arm64`) — passed (`./scripts/check` + packaged archive + SHA-256).
+  - `macos-15` (`darwin-arm64`) — passed (standalone SBCL build + `lang-spec` + Circuit Breaker `:allow`/`:deny`/`query` + SQLite `replay` + packaged archive + SHA-256).
 - Spec acceptance gates in [acceptance.md](acceptance.md) — all checked;
   implementation gates `G1`–`G6` remain unchecked/pending.
 
@@ -37,8 +43,8 @@ Observed verification results (Ubuntu 24.04, `SBCL 2.2.9.debian`,
 
 - Spec `0009` implementation (`T1`–`T6`) has not begun; no `G1`–`G6` gate is
   claimed satisfied.
-- Cross-platform GitHub Actions runners (`linux-arm64`, `darwin-arm64`) in
-  `.github/workflows/release.yml` have not yet executed remotely; they will be
-  verified upon pushing/tagging on GitHub Actions.
+- The `macos-15` release smoke check verifies native compilation, `.axl`
+  evaluation/querying, and SQLite replay, while full macOS `test/run-tests.lisp`
+  CI parity remains tracked under Spec `0009` `R5` / `T6`.
 - Broader milestones `M0` and `M6` remain `In progress` and are not claimed
   `Complete` or `Verified`.
