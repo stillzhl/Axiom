@@ -18,3 +18,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends sbcl libsqlite3-0
       - name: Run full verification suite
         run: ./scripts/check
+
+  verify-macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install SBCL
+        run: brew install sbcl
+      - name: Run Common Lisp verification suite
+        run: ./scripts/sbcl --script test/run-tests.lisp

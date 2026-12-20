@@ -1,0 +1,8 @@
+{"Time":"2026-12-20T00:00:01Z","Action":"start","Package":"synth/breaker"}
+{"Time":"2026-12-20T00:00:01Z","Action":"run","Package":"synth/breaker","Test":"TestClosedForwards"}
+{"Time":"2026-12-20T00:00:01Z","Action":"pass","Package":"synth/breaker","Test":"TestClosedForwards","Elapsed":0.002}
+{"Time":"2026-12-20T00:00:01Z","Action":"run","Package":"synth/breaker","Test":"TestSingleFlightProbe"}
+{"Time":"2026-12-20T00:00:01Z","Action":"output","Package":"synth/breaker","Test":"TestSingleFlightProbe","Output":"    breaker_test.go:42: half-open stampede: 2 probes in flight\n"}
+{"Time":"2026-12-20T00:00:01Z","Action":"fail","Package":"synth/breaker","Test":"TestSingleFlightProbe","Elapsed":0.005}
+{"Time":"2026-12-20T00:00:01Z","Action":"output","Package":"synth/breaker","Output":"FAIL\n"}
+{"Time":"2026-12-20T00:00:01Z","Action":"fail","Package":"synth/breaker","Elapsed":0.011}

@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./integrations/claude-code/stop-hook.sh"
+          }
+        ]
+      }
+    ]
+  }
+}

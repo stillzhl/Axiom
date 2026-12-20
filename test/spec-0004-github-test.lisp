@@ -243,7 +243,7 @@
                     (format nil "Forbidden pattern ~S in adapters/github.lisp" forbidden))))
   ;; Verify pure core modules never import socket/network/process/file primitives
   (dolist (core-mod '("value.lisp" "canonical.lisp" "reader.lisp" "kernel-v1.lisp"
-                      "axl.lisp" "logic.lisp" "harness.lisp" "git.lisp" "runner.lisp"
+                      "axl.lisp" "logic.lisp" "harness.lisp" "ingest.lisp" "git.lisp" "runner.lisp"
                       "github.lisp" "policy.lisp" "capability.lisp" "gate.lisp"
                       "ledger.lisp" "execute.lisp"))
     (let ((src (strip-lisp-comments (read-file-utf8 (concatenate 'string (source-root-prefix) core-mod)))))

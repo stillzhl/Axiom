@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="synth-unit-fail" tests="2" failures="1" errors="0" skipped="0">
+  <testsuite name="synth-breaker" tests="2" failures="1" errors="0" skipped="0">
+    <testcase classname="synth.breaker" name="TestClosedForwards" time="0.003"/>
+    <testcase classname="synth.breaker" name="TestSingleFlightProbe" time="0.009">
+      <failure type="AssertionError" message="expected &lt;= 1 in-flight probe, observed 2"><![CDATA[window=win-2 in-flight=2 > max-probes=1]]></failure>
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -524,6 +524,9 @@
          (axv:ensure! (axv:ax-map-p (axv:ax-map-get-kw payload "patch/event"))
                       "Patch record must carry an event map" nil)
          (validate-patch-event! (axv:ax-map-get-kw payload "patch/event")))
+        ((string= rk-full "ingested-event")
+         (axv:shape! payload '("record/kind" "event") "payload")
+         (axing:validate-ingested-event! (axv:ax-map-get-kw payload "event")))
         (t (axv:invalid! "Unknown record kind" nil))))))
 
 (defun validate-envelope! (envelope)
@@ -680,6 +683,13 @@
     (make-envelope prev-env inputs (axv:make-ax-str (axc:digest pe))
                    (axv:ax-map-of "record/kind" (axv:kw "patch") "patch/event" pe))))
 
+(defun record-ingested-event (prev-env inputs)
+  (let ((ie (axv:ax-map-get-kw inputs "ingested-event")))
+    (axv:ensure! (axv:ax-map-p ie) "record-ingested-event requires an ingested event map" nil)
+    (axing:validate-ingested-event! ie)
+    (make-envelope prev-env inputs (axv:make-ax-str (axc:digest ie))
+                   (axv:ax-map-of "record/kind" (axv:kw "ingested-event") "event" ie))))
+
 (defun env-list (envelopes)
   (cond
     ((null envelopes) nil)
@@ -704,7 +714,7 @@
       ((string= rk-full "event")
        (axv:ax-vec-of (axv:ax-map-get-kw payload "event")))
       ((member rk-full '("observation" "evidence-record" "decision/gate-evaluation"
-                         "governance" "task" "lease" "outbox" "patch")
+                         "governance" "task" "lease" "outbox" "patch" "ingested-event")
                :test #'string=)
        (axv:ax-vec-of))
       (t (axv:operational! "Unknown record kind in stored envelope" nil)))))
@@ -836,6 +846,7 @@
     (let ((decisions nil)
           (observations nil)
           (evidence nil)
+          (ingested-events nil)
           (gate-decisions nil)
           (governance nil))
       (dolist (env ordered)
@@ -870,6 +881,14 @@
                     "event/id" eid
                     "evidence" (axv:ax-map-get-kw payload "evidence"))
                    evidence))
+            ((string= rk-full "ingested-event")
+             (let ((ie (axing:validate-ingested-event! (axv:ax-map-get-kw payload "event"))))
+               (push (axv:ax-map-of
+                      "seq" sq
+                      "event/id" eid
+                      "reproduced?" axv:+true+
+                      "event" ie)
+                     ingested-events)))
             ((string= rk-full "decision/gate-evaluation")
              (let ((gdec (axv:ax-map-get-kw payload "decision")))
                (push (axv:ax-map-of
@@ -903,6 +922,7 @@
        "decisions" (axv:seq->ax-vec (nreverse decisions))
        "observations" (axv:seq->ax-vec (nreverse observations))
        "evidence" (axv:seq->ax-vec (nreverse evidence))
+       "ingested-events" (axv:seq->ax-vec (nreverse ingested-events))
        "gate-decisions" (axv:seq->ax-vec (nreverse gate-decisions))
        "governance" (axv:seq->ax-vec (nreverse governance))
        "snapshot/used" (if used

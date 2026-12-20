@@ -16,7 +16,7 @@ test ! -d cl || { printf 'transitional cl/ directory must be retired\n' >&2; exi
   || { printf 'ci.yml must not depend on setup-java\n' >&2; exit 1; }
 printf '0008 repository invariant: zero Clojure/Java files or CI dependencies\n'
 
-# Build native Common Lisp binary & run complete Spec 0001-0008 test suite
+# Build native Common Lisp binary & run complete Spec 0001-0009 test suite
 ./scripts/axiom lang-spec --format json | grep -q '"axiom-axl"' \
   || { printf 'lang-spec: expected axiom-axl JSON catalog\n' >&2; exit 1; }
 ./scripts/sbcl --script test/run-tests.lisp
@@ -79,7 +79,14 @@ gate_replay_out=$(mktemp /tmp/axiom-gate-replay-XXXXXX.edn)
 gate_policy_out=$(mktemp /tmp/axiom-gate-policy-XXXXXX.edn)
 cl_lowered=$(mktemp /tmp/axiom-cl-lowered-XXXXXX.edn)
 cl_scaffold=$(mktemp /tmp/axiom-cl-scaffold-XXXXXX.axl)
-trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out" "$cl_lowered" "$cl_scaffold"' EXIT
+ingest_ledger=$(mktemp /tmp/axiom-ingest-ledger-XXXXXX.db)
+ingest_out=$(mktemp /tmp/axiom-ingest-out-XXXXXX.edn)
+ingest_replay_out=$(mktemp /tmp/axiom-ingest-replay-XXXXXX.edn)
+agent_gate_out=$(mktemp /tmp/axiom-agent-gate-XXXXXX.json)
+stop_hook_out=$(mktemp /tmp/axiom-stop-hook-XXXXXX.json)
+tpl_scaffold=$(mktemp /tmp/axiom-tpl-scaffold-XXXXXX.axl)
+lang_spec_out=$(mktemp /tmp/axiom-lang-spec-XXXXXX.json)
+trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out" "$cl_lowered" "$cl_scaffold" "$ingest_ledger" "$ingest_ledger-wal" "$ingest_ledger-shm" "$ingest_out" "$ingest_replay_out" "$agent_gate_out" "$stop_hook_out" "$tpl_scaffold" "$lang_spec_out"' EXIT
 
 ./scripts/sbcl --script scripts/check-ledger-helper.lisp seed-0002 "$ledger_db"
 ./scripts/axiom replay --ledger "$ledger_db" > "$replay_out"
@@ -441,3 +448,116 @@ printf 'lower-v1: pinned Spec 0001 decision/id verified\n'
 ./examples/circuit-breaker/run-walkthrough.sh >/dev/null
 printf 'circuit-breaker showcase: 5-stage walkthrough verified\n'
 printf '0007/0008 gates: native Common Lisp binary, meta-harness, and cutover checks green\n'
+
+# Spec 0009 gates: pure test/trace ingestors, agent-gate stop-hook projection,
+# 5 scaffold templates, Claude Code stop-hook smoke check, and action.yml/JSON validation.
+printf 'running the 0009 developer & agent workflow bridge gates\n'
+
+./scripts/axiom ingest --kind junit-xml \
+  --input examples/synthetic-ingest/junit-pass.xml \
+  --obligation ob-unit-transitions \
+  --ledger "$ingest_ledger" > "$ingest_out"
+grep -q ':passed? true' "$ingest_out" \
+  || { printf 'ingest junit-pass: expected :passed? true\n' >&2; exit 1; }
+grep -q ':trust/local-diagnostic' "$ingest_out" \
+  || { printf 'ingest junit-pass: expected :trust/local-diagnostic\n' >&2; exit 1; }
+
+./scripts/axiom ingest --kind junit-xml \
+  --input examples/synthetic-ingest/junit-empty.xml \
+  --obligation ob-unit-empty > "$ingest_out"
+grep -q ':passed? false' "$ingest_out" \
+  || { printf 'ingest junit-empty: expected :passed? false\n' >&2; exit 1; }
+grep -q ':reason :empty-test-suite' "$ingest_out" \
+  || { printf 'ingest junit-empty: expected :reason :empty-test-suite\n' >&2; exit 1; }
+
+actual=0
+./scripts/axiom ingest --kind junit-xml \
+  --input examples/synthetic-ingest/junit-xxe.xml \
+  --obligation ob-unit-xxe >/dev/null 2>&1 || actual=$?
+test "$actual" -eq 4 \
+  || { printf 'ingest junit-xxe: expected exit 4, got %s\n' "$actual" >&2; exit 1; }
+
+./scripts/axiom ingest --kind go-test-json \
+  --input examples/synthetic-ingest/go-test-pass.jsonl \
+  --obligation ob-go-unit \
+  --ledger "$ingest_ledger" > "$ingest_out"
+grep -q ':passed? true' "$ingest_out" \
+  || { printf 'ingest go-test-pass: expected :passed? true\n' >&2; exit 1; }
+grep -q ':trust/local-diagnostic' "$ingest_out" \
+  || { printf 'ingest go-test-pass: expected :trust/local-diagnostic\n' >&2; exit 1; }
+
+./scripts/axiom ingest --kind go-test-json \
+  --input examples/synthetic-ingest/go-test-truncated.jsonl \
+  --obligation ob-go-trunc > "$ingest_out"
+grep -q ':complete? false' "$ingest_out" \
+  || { printf 'ingest go-test-truncated: expected :complete? false\n' >&2; exit 1; }
+grep -q ':reason :incomplete-test-stream' "$ingest_out" \
+  || { printf 'ingest go-test-truncated: expected :reason :incomplete-test-stream\n' >&2; exit 1; }
+
+./scripts/axiom ingest --kind jsonl-facts \
+  --input examples/synthetic-ingest/trace-facts.jsonl \
+  --observation-kind cb/state-trace \
+  --ledger "$ingest_ledger" > "$ingest_out"
+grep -q ':type :observation-recorded' "$ingest_out" \
+  || { printf 'ingest trace-facts: expected :type :observation-recorded\n' >&2; exit 1; }
+grep -q ':trust/local-diagnostic' "$ingest_out" \
+  || { printf 'ingest trace-facts: expected :trust/local-diagnostic\n' >&2; exit 1; }
+
+./scripts/axiom replay --ledger "$ingest_ledger" > "$ingest_replay_out"
+grep -q ':ingested-events' "$ingest_replay_out" \
+  || { printf 'replay (0009): expected :ingested-events\n' >&2; exit 1; }
+test "$(grep -o ':reproduced? true' "$ingest_replay_out" | wc -l)" -eq 3 \
+  || { printf 'replay (0009): expected 3 reproduced ingested events\n' >&2; exit 1; }
+printf '0009 ingest & replay: junit-xml/go-test-json/jsonl-facts + XXE exit 4 + ledger replay verified\n'
+
+for triple in \
+  01-bootstrap-defer.axl:3:block \
+  02-buggy-half-open-deny.axl:2:block \
+  03-verified-allow.axl:0:approve; do
+  file=${triple%%:*}
+  rest=${triple#*:}
+  expected_rc=${rest%%:*}
+  expected_dec=${rest#*:}
+  actual=0
+  ./scripts/axiom agent-gate \
+    --input "examples/circuit-breaker/$file" \
+    --protocol claude-stop-hook --format json > "$agent_gate_out" || actual=$?
+  test "$actual" -eq "$expected_rc" \
+    || { printf 'agent-gate %s: expected exit %s, got %s\n' "$file" "$expected_rc" "$actual" >&2; exit 1; }
+  grep -Eq "\"decision\"[[:space:]]*:[[:space:]]*\"$expected_dec\"" "$agent_gate_out" \
+    || { printf 'agent-gate %s: expected decision "%s"\n' "$file" "$expected_dec" >&2; exit 1; }
+  printf 'agent-gate %s: exit %s, decision=%s (expected)\n' "$file" "$actual" "$expected_dec"
+done
+
+./scripts/axiom lang-spec --format json > "$lang_spec_out"
+for tpl in distributed-systems default state-machine api-authz db-migration; do
+  ./scripts/axiom scaffold --template "$tpl" --project-id "synth-tpl-$tpl" > "$tpl_scaffold"
+  ./scripts/axiom validate --input "$tpl_scaffold" >/dev/null
+  grep -Fq "\"$tpl\"" "$lang_spec_out" \
+    || { printf 'lang-spec: missing scaffold template "%s"\n' "$tpl" >&2; exit 1; }
+done
+printf '0009 scaffold templates: all 5 templates validated and enumerated in lang-spec\n'
+
+sh -n integrations/claude-code/stop-hook.sh
+AXIOM_BIN=./scripts/axiom AXIOM_HARNESS=examples/circuit-breaker/03-verified-allow.axl \
+  ./integrations/claude-code/stop-hook.sh > "$stop_hook_out"
+grep -Eq '"decision"[[:space:]]*:[[:space:]]*"approve"' "$stop_hook_out" \
+  || { printf 'stop-hook.sh allow: expected "approve"\n' >&2; exit 1; }
+AXIOM_BIN=./scripts/axiom AXIOM_HARNESS=examples/circuit-breaker/02-buggy-half-open-deny.axl \
+  ./integrations/claude-code/stop-hook.sh > "$stop_hook_out"
+grep -Eq '"decision"[[:space:]]*:[[:space:]]*"block"' "$stop_hook_out" \
+  || { printf 'stop-hook.sh deny: expected "block"\n' >&2; exit 1; }
+printf '0009 stop-hook.sh: syntax and approve/block live smoke checks verified\n'
+
+if command -v ruby >/dev/null 2>&1; then
+  ruby -ryaml -e 'doc = YAML.load_file("action.yml"); raise "expected composite action" unless doc.is_a?(Hash) && doc.dig("runs", "using") == "composite"'
+  printf '0009 action.yml: YAML syntax and composite structure verified\n'
+fi
+if command -v jq >/dev/null 2>&1; then
+  jq -e '.hooks.Stop | length > 0' integrations/claude-code/settings.example.json >/dev/null
+  printf '0009 settings.example.json: JSON syntax verified (jq)\n'
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import json; d = json.load(open("integrations/claude-code/settings.example.json")); assert d["hooks"]["Stop"]'
+  printf '0009 settings.example.json: JSON syntax verified (python3)\n'
+fi
+printf '0009 gates: all developer & agent workflow bridge checks green\n'

@@ -82,10 +82,19 @@
   (:use #:cl)
   (:export
    #:+schema-version-2+
-   #:obligation-kinds-catalog #:truth-values-catalog
+   #:obligation-kinds-catalog #:truth-values-catalog #:scaffold-templates-catalog
    #:is-v2-harness-p #:bind-auto-digests #:validate-harness!
    #:evaluate-harness #:status-harness #:next-harness #:explain-harness
-   #:query-harness #:lower-harness-to-v1 #:scaffold-template #:lang-spec-value))
+   #:query-harness #:lower-harness-to-v1 #:scaffold-template #:lang-spec-value
+   #:project-agent-gate))
+
+(defpackage #:axiom.ingest
+  (:nicknames #:axing)
+  (:use #:cl)
+  (:export
+   #:+max-ingest-bytes+ #:+max-ingest-facts+ #:+local-trust+
+   #:ingest-junit-xml #:ingest-go-test-json #:ingest-jsonl-facts
+   #:validate-ingested-event!))
 
 (defpackage #:axiom.git
   (:nicknames #:axgit)
@@ -151,6 +160,7 @@
    #:valid-agent-argv-p #:valid-capability-grant-p
    #:validate-envelope! #:stored-envelope! #:chain-digest
    #:record-scenario #:record-event #:record-observation #:record-evidence
+   #:record-ingested-event
    #:record-gate-decision #:record-governance #:record-task #:record-lease
    #:record-outbox #:record-patch
    #:extract-events #:ledger-world #:verify-chain #:build-snapshot
@@ -162,7 +172,7 @@
   (:use #:cl)
   (:export
    #:+capability-set+ #:+task-classes+ #:+kernel-namespaces+ #:+kernel-paths+
-   #:kernel-path-p #:prompt-escape-p #:check-capability
+   #:kernel-path-p #:directive-match-p #:prompt-escape-p #:check-capability
    #:evaluate-proposal #:transition-task #:project-context
    #:current-leases #:acquire-lease #:renew-lease #:release-lease #:revoke-lease #:check-fencing-token
    #:outbox-idempotency-key #:outbox-intents #:record-intent #:transition-intent #:reconcile-outbox

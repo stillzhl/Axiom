@@ -72,8 +72,21 @@
                (concatenate 'string
                             "axiom {macroexpand|lower-v1} --input MODULE.axl"
                             " | axiom query --input MODULE.axl --goal EXPR"
-                            " | axiom scaffold [--template distributed-systems|default] [--project-id ID]"
+                            " | axiom scaffold [--template distributed-systems|default|state-machine|api-authz|db-migration] [--project-id ID]"
                             " | axiom lang-spec")))))
+
+(defun usage-0009 ()
+  (values
+   4
+   (axv:ax-map-of
+    "error" (axv:kw "usage")
+    "message" (axv:make-ax-str
+               (concatenate 'string
+                            "axiom ingest --kind junit-xml|go-test-json|jsonl-facts --input PATH"
+                            " {--obligation ID | --observation-kind KW}"
+                            " [--producer ID] [--observed-at EPOCH] [--contract-digest DIGEST] [--ledger PATH]"
+                            " | axiom agent-gate --input MODULE.axl|SCENARIO.edn"
+                            " [--protocol generic|claude-stop-hook] [--max-items N]")))))
 
 (defun read-bounded-bytes (path &key (io-error-kind :operational) (io-error-msg "Cannot read input file"))
   (let ((buf (make-array (1+ axv:+max-bytes+) :element-type '(unsigned-byte 8)))
@@ -87,6 +100,27 @@
             (axv:operational! io-error-msg nil))))
     (when (> n axv:+max-bytes+)
       (axv:invalid! "EDN byte limit exceeded" nil))
+    (subseq buf 0 n)))
+
+(defun read-ingest-bytes (path)
+  (let ((kind (axfs:lstat-kind path)))
+    (unless kind
+      (axv:invalid! "Ingest input file does not exist" (axv:ax-map-of "path" (axv:make-ax-str path))))
+    (unless (or (eq kind :regular)
+                (and (eq kind :symlink)
+                     (ignore-errors (sb-posix:s-isreg (sb-posix:stat-mode (sb-posix:stat path))))))
+      (axv:invalid! "Ingest input path is not a regular file" (axv:ax-map-of "path" (axv:make-ax-str path)))))
+  (let ((buf (make-array (1+ axing:+max-ingest-bytes+) :element-type '(unsigned-byte 8)))
+        (n 0))
+    (handler-case
+        (with-open-file (st path :direction :input :element-type '(unsigned-byte 8))
+          (setf n (read-sequence buf st)))
+      (error ()
+        (axv:invalid! "Cannot read ingest input file" (axv:ax-map-of "path" (axv:make-ax-str path)))))
+    (when (> n axing:+max-ingest-bytes+)
+      (axv:invalid! "Ingest input byte limit exceeded"
+                    (axv:ax-map-of "limit" (axv:make-ax-int axing:+max-ingest-bytes+)
+                                   "path" (axv:make-ax-str path))))
     (subseq buf 0 n)))
 
 (defun read-input-text (path &key (io-error-kind :operational) (io-error-msg "Cannot read input file"))
@@ -930,6 +964,108 @@
               (ignore-errors (axstore:close! handle)))))))))
 
 ;;; ------------------------------------------------------------------
+;;; Spec 0009 Test/Trace Ingestion & Coding-Agent Stop-Gate Commands
+
+(defun cmd-ingest (operands)
+  (let ((opts (parse-flag-pairs operands
+                                '("--kind" "--input" "--obligation" "--observation-kind"
+                                  "--producer" "--observed-at" "--contract-digest" "--ledger"))))
+    (unless (and opts (gethash "--kind" opts) (gethash "--input" opts))
+      (return-from cmd-ingest (usage-0009)))
+    (let* ((kind (gethash "--kind" opts))
+           (input-path (gethash "--input" opts))
+           (obligation (gethash "--obligation" opts))
+           (obs-kind (gethash "--observation-kind" opts))
+           (producer (gethash "--producer" opts))
+           (obs-at-s (gethash "--observed-at" opts))
+           (cdig (gethash "--contract-digest" opts))
+           (ledger-path (gethash "--ledger" opts))
+           (obs-at (when obs-at-s
+                     (let ((n (parse-strict-int obs-at-s)))
+                       (unless (and n (>= n 0))
+                         (axv:invalid! "Invalid --observed-at epoch integer"
+                                       (axv:ax-map-of "observed-at" (axv:make-ax-str obs-at-s))))
+                       n)))
+           (bytes (read-ingest-bytes input-path))
+           (raw-digest (axc:sha256-bytes bytes))
+           (raw-size (length bytes))
+           (raw-text (axr:decode-strict-utf8! bytes))
+           (event
+             (cond
+               ((string= kind "junit-xml")
+                (unless obligation
+                  (axv:invalid! "junit-xml ingest requires --obligation ID" nil))
+                (axing:ingest-junit-xml raw-text raw-digest raw-size
+                                        :obligation obligation
+                                        :producer producer
+                                        :observed-at obs-at
+                                        :contract-digest cdig))
+               ((string= kind "go-test-json")
+                (unless obligation
+                  (axv:invalid! "go-test-json ingest requires --obligation ID" nil))
+                (axing:ingest-go-test-json raw-text raw-digest raw-size
+                                           :obligation obligation
+                                           :producer producer
+                                           :observed-at obs-at
+                                           :contract-digest cdig))
+               ((string= kind "jsonl-facts")
+                (unless obs-kind
+                  (axv:invalid! "jsonl-facts ingest requires --observation-kind KW" nil))
+                (axing:ingest-jsonl-facts raw-text raw-digest raw-size
+                                          :observation-kind obs-kind
+                                          :producer producer
+                                          :observed-at obs-at))
+               (t
+                (axv:invalid! "Unsupported --kind for ingest"
+                              (axv:ax-map-of "kind" (axv:make-ax-str kind)))))))
+      (when ledger-path
+        (let ((handle (axstore:open! ledger-path :create t :migrate t)))
+          (unwind-protect
+               (let* ((now (axproc:now-epoch-ms))
+                      (eid (axv:ax-map-get-kw event "id"))
+                      (payload (axv:ax-map-get-kw event "payload"))
+                      (prod-ax (axv:ax-map-get-kw payload "producer"))
+                      (obs-time (or obs-at now))
+                      (env (axled:record-ingested-event
+                            (ledger-head-envelope handle)
+                            (axv:ax-map-of
+                             "ingested-event" event
+                             "event/id" eid
+                             "stream/id" (axv:make-ax-str "ingest")
+                             "dedup/key" eid
+                             "producer" prod-ax
+                             "observed/time" (axv:make-ax-int obs-time)
+                             "ingested/time" (axv:make-ax-int now)))))
+                 (axstore:append! handle env))
+            (ignore-errors (axstore:close! handle)))))
+      (values 0 event))))
+
+(defun cmd-agent-gate (operands)
+  (let ((opts (parse-flag-pairs operands '("--input" "--protocol" "--max-items"))))
+    (unless (and opts (gethash "--input" opts))
+      (return-from cmd-agent-gate (usage-0009)))
+    (let* ((input-path (gethash "--input" opts))
+           (proto-s (or (gethash "--protocol" opts) "generic"))
+           (proto-kw (cond
+                       ((string= proto-s "generic") :generic)
+                       ((string= proto-s "claude-stop-hook") :claude-stop-hook)
+                       (t (axv:invalid! "Unsupported --protocol for agent-gate"
+                                        (axv:ax-map-of "protocol" (axv:make-ax-str proto-s))))))
+           (max-s (gethash "--max-items" opts))
+           (max-items (if max-s
+                          (let ((n (parse-strict-int max-s)))
+                            (unless (and n (plusp n))
+                              (axv:invalid! "Invalid --max-items (must be positive integer)"
+                                            (axv:ax-map-of "max-items" (axv:make-ax-str max-s))))
+                            n)
+                          20))
+           (val (load-scenario-or-harness! input-path)))
+      (axh:project-agent-gate val
+                              :protocol proto-kw
+                              :max-items max-items
+                              :redact-pred #'axexec:directive-match-p))))
+
+;;; ------------------------------------------------------------------
 ;;; Top-Level Dispatcher & Standalone Binary Entrypoint
 
 (defun format-error-output (kind msg details)
@@ -972,6 +1108,8 @@
                 ((string= command "lower-v1") (cmd-lower-v1 operands))
                 ((string= command "scaffold") (cmd-scaffold operands fmt))
                 ((string= command "lang-spec") (cmd-lang-spec operands))
+                ((string= command "ingest") (cmd-ingest operands))
+                ((string= command "agent-gate") (cmd-agent-gate operands))
                 (t (usage)))
             (values ex out fmt raw?)))
       (axv:axiom-error (e)

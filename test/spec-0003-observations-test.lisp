@@ -181,7 +181,7 @@
                                        "slot/values" axv:+nil+ "slot/min" axv:+nil+
                                        "slot/max" axv:+nil+ "slot/max-length" (i 128)))
                                  5 1024))
-                  (cons (s "fail-cmd") (funcall mk-cmd "fail-cmd" "/bin/false" (v) 5 1024))
+                  (cons (s "fail-cmd") (funcall mk-cmd "fail-cmd" "/usr/bin/false" (v) 5 1024))
                   (cons (s "sleep-short")
                         (funcall mk-cmd "sleep-short" "/bin/sleep"
                                  (v (m "slot/name" (s "seconds") "slot/type" (k "integer")

@@ -1,0 +1,271 @@
+name: 'Axiom Verification Gate'
+description: 'Deterministic verification gate and .axl meta-harness evaluator for coding agents'
+
+inputs:
+  version:
+    description: 'Exact Axiom release tag to install and SHA-256 verify (e.g. v0.1.0; blank or "latest" fails closed).'
+    required: true
+  command:
+    description: 'Axiom subcommand to run: validate, evaluate, or gate.'
+    required: false
+    default: 'evaluate'
+  input:
+    description: 'Path to an .axl meta-harness or .edn scenario file (required for validate and evaluate).'
+    required: false
+    default: ''
+  repo:
+    description: 'Repository slug in OWNER/NAME form (used for gate).'
+    required: false
+    default: ${{ github.repository }}
+  pr:
+    description: 'Pull request number (required for gate).'
+    required: false
+    default: ''
+  policy:
+    description: 'Optional pinned sha256:... policy digest for gate.'
+    required: false
+    default: ''
+  format:
+    description: 'Output format emitted by Axiom: json or edn.'
+    required: false
+    default: 'json'
+  sha256sums-url:
+    description: 'Optional base URL override passed as AXIOM_INSTALL_BASE_URL for offline or mirror testing.'
+    required: false
+    default: ''
+
+outputs:
+  verdict:
+    description: 'Normalized Axiom verdict (allow, deny, defer, valid, bypassed, invalid, or error).'
+    value: ${{ steps.run-axiom.outputs.verdict }}
+  decision-id:
+    description: 'Deterministic sha256:... decision digest emitted by Axiom (when present).'
+    value: ${{ steps.run-axiom.outputs.decision-id }}
+  exit-code:
+    description: 'Raw Axiom process exit code (0, 2, 3, 4, or 5).'
+    value: ${{ steps.run-axiom.outputs.exit-code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install verified Axiom binary
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SHA256SUMS_URL: ${{ inputs.sha256sums-url }}
+      run: |
+        set -euo pipefail
+
+        version_trimmed="$(printf '%s' "${INPUT_VERSION}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        version_lc="$(printf '%s' "${version_trimmed}" | tr '[:upper:]' '[:lower:]')"
+        if [ -z "${version_trimmed}" ] || [ "${version_lc}" = "latest" ]; then
+          printf 'error: inputs.version must be an exact release tag (e.g. v0.1.0); blank or "latest" is rejected fail-closed\n' >&2
+          exit 4
+        fi
+        case "${version_trimmed}" in
+          -*|*/*|*..*|*[[:space:]]*)
+            printf 'error: inputs.version "%s" is not a valid release tag\n' "${version_trimmed}" >&2
+            exit 4
+            ;;
+        esac
+
+        AXIOM_INSTALL_BASE_URL="${INPUT_SHA256SUMS_URL}" \
+          "${GITHUB_ACTION_PATH}/scripts/install.sh" \
+          --version "${version_trimmed}" \
+          --install-dir "${RUNNER_TEMP}/axiom-bin"
+
+    - name: Run Axiom
+      id: run-axiom
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_INPUT: ${{ inputs.input }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_POLICY: ${{ inputs.policy }}
+        INPUT_FORMAT: ${{ inputs.format }}
+      run: |
+        set -euo pipefail
+
+        write_outputs() {
+          local out_verdict="$1"
+          local out_decision_id="$2"
+          local out_exit_code="$3"
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            {
+              printf 'verdict=%s\n' "${out_verdict}"
+              printf 'decision-id=%s\n' "${out_decision_id}"
+              printf 'exit-code=%s\n' "${out_exit_code}"
+            } >> "${GITHUB_OUTPUT}"
+          fi
+        }
+
+        md_cell() {
+          printf '%s' "$1" | tr '\r\n' '  ' | sed -e 's/|/\\|/g'
+        }
+
+        case "${INPUT_FORMAT}" in
+          json|edn)
+            ;;
+          *)
+            printf 'error: inputs.format must be "json" or "edn", got "%s"\n' "${INPUT_FORMAT}" >&2
+            write_outputs "error" "" "4"
+            exit 4
+            ;;
+        esac
+
+        args=()
+        case "${INPUT_COMMAND}" in
+          validate|evaluate)
+            if [ -z "${INPUT_INPUT}" ]; then
+              printf 'error: inputs.input is required when inputs.command is "%s"\n' "${INPUT_COMMAND}" >&2
+              write_outputs "error" "" "4"
+              exit 4
+            fi
+            args=("${INPUT_COMMAND}" --input "${INPUT_INPUT}" --format "${INPUT_FORMAT}")
+            ;;
+          gate)
+            if [ -z "${INPUT_REPO}" ] || [ -z "${INPUT_PR}" ]; then
+              printf 'error: inputs.repo and inputs.pr are required when inputs.command is "gate"\n' >&2
+              write_outputs "error" "" "4"
+              exit 4
+            fi
+            args=(gate --repo "${INPUT_REPO}" --pr "${INPUT_PR}")
+            if [ -n "${INPUT_POLICY}" ]; then
+              args+=(--policy "${INPUT_POLICY}")
+            fi
+            args+=(--format "${INPUT_FORMAT}")
+            ;;
+          *)
+            printf 'error: inputs.command must be "validate", "evaluate", or "gate", got "%s"\n' "${INPUT_COMMAND}" >&2
+            write_outputs "error" "" "4"
+            exit 4
+            ;;
+        esac
+
+        axiom_bin="${RUNNER_TEMP}/axiom-bin/axiom"
+        if [ ! -f "${axiom_bin}" ] || [ ! -x "${axiom_bin}" ]; then
+          printf 'error: verified Axiom binary not found at %s\n' "${axiom_bin}" >&2
+          write_outputs "error" "" "5"
+          exit 5
+        fi
+
+        out_file="${RUNNER_TEMP}/axiom-out.txt"
+        rc=0
+        "${axiom_bin}" "${args[@]}" > "${out_file}" || rc=$?
+
+        verdict=""
+        decision_id=""
+        missing_obs="n/a"
+        quarantined_count="n/a"
+        failing_obligations="n/a"
+        counterexample_sources="n/a"
+
+        if [ "${INPUT_FORMAT}" = "json" ] && command -v jq >/dev/null 2>&1 && jq -e 'type == "object"' "${out_file}" >/dev/null 2>&1; then
+          case "${INPUT_COMMAND}" in
+            validate)
+              if [ "${rc}" -eq 0 ]; then
+                verdict="valid"
+              else
+                verdict="error"
+              fi
+              ;;
+            gate)
+              verdict="$(jq -r '."gate/decision" // empty' "${out_file}" 2>/dev/null || true)"
+              ;;
+            evaluate)
+              verdict="$(jq -r '.verdict // .result // empty' "${out_file}" 2>/dev/null || true)"
+              ;;
+          esac
+          decision_id="$(jq -r '."decision/id" // empty' "${out_file}" 2>/dev/null || true)"
+          missing_obs="$(jq -r '
+            if (."missing-observations" | type) == "array" then
+              if (."missing-observations" | length) > 0 then
+                (."missing-observations"[:20] | map(tostring) | join(", "))
+              else
+                "none"
+              end
+            else
+              "n/a"
+            end
+          ' "${out_file}" 2>/dev/null || printf 'n/a')"
+          quarantined_count="$(jq -r '
+            if (."quarantined-claims" | type) == "array" then
+              (."quarantined-claims" | length | tostring)
+            elif (."quarantined-claims" | type) == "number" then
+              (."quarantined-claims" | tostring)
+            else
+              "0"
+            end
+          ' "${out_file}" 2>/dev/null || printf '0')"
+          failing_obligations="$(jq -r '
+            (
+              [ .obligations[]? | select(."obligation/truth" != "satisfied") | "\(."obligation/id") (\(."obligation/truth"))" ]
+              + [ .rules[]? | select(.status != "satisfied") | "\(.rule):\(.subject) (\(.status))" ]
+              + [ ."gate/reasons"[]? | select(."gate/outcome" != "satisfied") | "\(."gate/id") (\(."gate/outcome"))" ]
+            ) | if length > 0 then (.[0:20] | join(", ")) else "none" end
+          ' "${out_file}" 2>/dev/null || printf 'n/a')"
+          counterexample_sources="$(jq -r '
+            [ .counterexamples[]? | .source // empty | tostring ]
+            | unique
+            | if length > 0 then (.[0:20] | join(", ")) else "none" end
+          ' "${out_file}" 2>/dev/null || printf 'n/a')"
+        else
+          decision_id="$(grep -Eo ':decision/id "sha256:[0-9a-f]{64}"' "${out_file}" 2>/dev/null | head -n 1 | sed -E 's/^:decision\/id "([^"]+)"$/\1/' || true)"
+          case "${INPUT_COMMAND}" in
+            validate)
+              if [ "${rc}" -eq 0 ]; then
+                verdict="valid"
+              else
+                verdict="error"
+              fi
+              ;;
+            gate)
+              verdict="$(grep -Eo ':gate/decision :[a-z-]+' "${out_file}" 2>/dev/null | head -n 1 | sed -E 's/^:gate\/decision ://' || true)"
+              ;;
+            evaluate)
+              verdict="$(grep -Eo ':verdict :[a-z-]+' "${out_file}" 2>/dev/null | head -n 1 | sed -E 's/^:verdict ://' || true)"
+              if [ -z "${verdict}" ]; then
+                verdict="$(grep -Eo ':result :[a-z-]+' "${out_file}" 2>/dev/null | head -n 1 | sed -E 's/^:result ://' || true)"
+              fi
+              ;;
+          esac
+        fi
+
+        if [ -z "${verdict}" ]; then
+          case "${rc}" in
+            0)
+              if [ "${INPUT_COMMAND}" = "validate" ]; then
+                verdict="valid"
+              else
+                verdict="allow"
+              fi
+              ;;
+            2) verdict="deny" ;;
+            3) verdict="defer" ;;
+            *) verdict="error" ;;
+          esac
+        fi
+
+        write_outputs "${verdict}" "${decision_id}" "${rc}"
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          summary_decision_id="${decision_id:-n/a}"
+          {
+            printf '### Axiom Verification Gate\n\n'
+            printf '| Field | Value |\n'
+            printf '| --- | --- |\n'
+            printf '| Command | `%s` |\n' "$(md_cell "${INPUT_COMMAND}")"
+            printf '| Verdict | `%s` |\n' "$(md_cell "${verdict}")"
+            printf '| Decision ID | `%s` |\n' "$(md_cell "${summary_decision_id}")"
+            printf '| Exit Code | `%s` |\n' "${rc}"
+            printf '| Missing Observations | %s |\n' "$(md_cell "${missing_obs}")"
+            printf '| Quarantined Claims | %s |\n' "$(md_cell "${quarantined_count}")"
+            printf '| Failing Obligations | %s |\n' "$(md_cell "${failing_obligations}")"
+            printf '| Counterexample Sources | %s |\n' "$(md_cell "${counterexample_sources}")"
+            printf '\n'
+          } >> "${GITHUB_STEP_SUMMARY}"
+        fi
+
+        cat "${out_file}"
+        exit "${rc}"

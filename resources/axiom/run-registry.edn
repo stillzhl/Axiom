@@ -2,7 +2,7 @@
  :commands
  {"true-probe"
   {:command/id "true-probe"
-   :command/executable "/bin/true"
+   :command/executable "/usr/bin/true"
    :command/args []
    :command/workdir "/tmp"
    :command/timeout-seconds 30
@@ -13,7 +13,7 @@
 
   "false-probe"
   {:command/id "false-probe"
-   :command/executable "/bin/false"
+   :command/executable "/usr/bin/false"
    :command/args []
    :command/workdir "/tmp"
    :command/timeout-seconds 30

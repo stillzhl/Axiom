@@ -29,6 +29,7 @@
     "src/axl.lisp"
     "src/logic.lisp"
     "src/harness.lisp"
+    "src/ingest.lisp"
     "src/ledger.lisp"
     "src/gate.lisp"
     "src/policy.lisp"
