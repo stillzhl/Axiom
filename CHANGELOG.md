@@ -2,6 +2,12 @@
 
 All notable changes to Axiom are documented in this file.
 
+## [Unreleased]
+
+- The optional [pytest guard](integrations/pytest/README.md) compares two
+  JUnit reports with Axiom v0.2.0. It flags previously passing tests that
+  disappeared, were skipped or failed, even when the pass count stayed flat.
+
 ## [v0.2.0] — 2026-12-20
 
 Developer and coding-agent workflow bridges (Spec `0009`) plus the reproducible
