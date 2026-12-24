@@ -4,13 +4,51 @@
 [![release](https://img.shields.io/github/v/release/stillzhl/Axiom?include_prereleases&label=release)](https://github.com/stillzhl/Axiom/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Code generation is cheap; trusting autonomous completion claims is the bottleneck.**
+**Check what a coding agent actually verified before accepting its work.**
 
-**Axiom** is a single-binary, zero-JVM deterministic verification gate and `.axl`
-meta-harness language for coding agents, compiled to native code with Common Lisp
-(SBCL). Its **Nomos** rules subsystem and stratified Kleene $K_3$ Datalog engine
-check explicit contracts, repository observations, trace invariants, and digested
-test/simulation evidence before admitting actions or completion claims.
+Axiom is a local CLI that checks test reports, execution traces and repository
+changes against explicit rules. It returns **allow** (0) when they hold,
+**deny** (2) on a violation or **defer** (3) for missing evidence. Your agent,
+CI job and reviewer can inspect the same decision. No model or API key required.
+
+## Two green pytest runs. One missing regression test.
+
+An agent runs a different subset of tests after a change. Both runs say
+`2 passed`. The second run added a public document test but dropped the
+cross-tenant access check. The [pytest guard](integrations/pytest/README.md)
+compares the identities of the tests that passed.
+
+```text
+DENY  1/2 previously passing tests still pass
+  missing: 'examples.pytest-retention.test_access'::'test_cross_tenant'
+
+ALLOW  2/2 previously passing tests still pass
+```
+
+Reproduce the denial and then the full-suite recovery with Python 3.9+ and
+pytest installed. On [supported platforms](#install-axiom), run the following
+in a fresh shell. The installer verifies the release archive and keeps the
+binary inside the checkout.
+
+```sh
+git clone https://github.com/stillzhl/Axiom.git
+cd Axiom
+./scripts/install.sh --version v0.2.0 --install-dir "$PWD/.cache/bin"
+AXIOM_BIN="$PWD/.cache/bin/axiom" ./examples/pytest-retention/run-demo.sh
+```
+
+**Compare your own reports** using a trusted baseline and a fresh candidate from
+`python3 -m pytest --junitxml=...`. Keep the pytest exit check too. A test can
+keep its name while losing an assertion.
+
+```sh
+AXIOM_BIN="$PWD/.cache/bin/axiom" python3 -I integrations/pytest/guard.py before.xml after.xml --json
+```
+
+[Set up pytest in your repo](integrations/pytest/README.md) ·
+[Block a premature agent stop](integrations/claude-code/README.md) ·
+[Try the circuit breaker bug](examples/circuit-breaker/README.md) ·
+[Run 10 offline scenarios](examples/agent-benchmark/README.md)
 
 ## What Axiom Stops
 
@@ -27,7 +65,7 @@ test/simulation evidence before admitting actions or completion claims.
   candidate agent from mutating files outside its granted scope or rewriting the
   evaluator or policy judging it.
 
-## Install & 30-Second Quickstart
+## Install Axiom
 
 ### Prebuilt Binary (`linux-x86_64`, `linux-arm64`, `darwin-arm64`)
 
@@ -143,6 +181,12 @@ deterministic simulation, 120-seed randomized properties, and both
 
 ### 1. Ingest Real Test & Trace Outputs
 
+An `ingest` exit of 0 means the report was parsed. Even a failed or empty suite
+can produce a valid event. Include that event in the harness's `:events` before
+running `evaluate` or `agent-gate`. Neither command reads a separate ingestion
+ledger automatically. The [pytest guard](integrations/pytest/guard.py) handles
+that step for a pair of pytest reports.
+
 Convert JUnit XML reports, `go test -json` streams, or JSONL trace tuples into
 SHA-256-digested Canonical v1 events capped strictly at `:trust/local-diagnostic`
 (4 MiB bound, fail-closed `<!DOCTYPE`/`<!ENTITY` rejection, non-vacuous `0`-test
@@ -220,6 +264,12 @@ modes and 1 verified clean baseline:
 
 ## How Axiom Works
 
+Axiom ships as a native Common Lisp (SBCL) binary. Its `.axl` language defines
+contracts, tasks and invariants. The Nomos rules subsystem uses stratified
+Datalog and three-valued Kleene $K_3$ logic to distinguish missing evidence
+from a demonstrated violation. Python is only needed for the optional pytest
+integration.
+
 ```mermaid
 flowchart LR
     Contracts["Contracts & Policies<br/>(.axl / .edn)"] --> Ledger["Hash-Chained<br/>SQLite Ledger"]
@@ -274,4 +324,5 @@ All machine-readable commands support `--format edn` (default) and `--format jso
 - [Native CL Full Cutover Spec (0008)](specs/0008-cl-full-cutover/requirements.md) & [Native Self-Hosting Proof](docs/self-hosting/spec-0008-cl-cutover.md)
 - [Agent Workflow Bridges Spec (0009 — Verified)](specs/0009-agent-workflow-bridges/requirements.md) & [Verification Record](specs/0009-agent-workflow-bridges/verification.md)
 - [Agent Verification Benchmark Spec (0010)](specs/0010-agent-verification-benchmark/requirements.md) & [10-Scenario Benchmark](examples/agent-benchmark/README.md)
+- [Pytest Guard](integrations/pytest/README.md) & [Test Retention Spec (0011)](specs/0011-pytest-retention/requirements.md)
 - [Changelog](CHANGELOG.md), [Contributing Guide](CONTRIBUTING.md), [Contributor Instructions](AGENTS.md), & [MIT License](LICENSE)

@@ -43,6 +43,17 @@ axiom next --input axiom.axl --format json
 
 ### 3. Ingest Real Test and Trace Outputs
 
+For projects using the [pytest guard](../pytest/README.md), keep the trusted
+baseline fixed. Run the same full pytest selection with a fresh JUnit path.
+Require both pytest and the guard to exit 0. Report any missing or newly
+skipped tests and ask the maintainer to review intentional renames. Never
+regenerate the baseline from the candidate to clear a denial.
+
+```sh
+python3 -m pytest --junitxml=after.xml &&
+  python3 -I integrations/pytest/guard.py before.xml after.xml --json
+```
+
 Run actual test suites, simulations, or trace producers and convert their raw
 outputs into Canonical v1 events bound to exact raw-file SHA-256 digests:
 
@@ -51,23 +62,25 @@ outputs into Canonical v1 events bound to exact raw-file SHA-256 digests:
 axiom ingest --kind junit-xml \
   --input build/junit.xml \
   --obligation ob-unit-tests \
-  [--ledger axiom-ledger.db] \
-  --format json
+  --format edn
 
 # Go `go test -json` stream -> :evidence-recorded (:trust/local-diagnostic)
 axiom ingest --kind go-test-json \
   --input build/go-test.jsonl \
   --obligation ob-go-tests \
-  [--ledger axiom-ledger.db] \
-  --format json
+  --format edn
 
 # Declarative JSONL trace tuples -> :observation-recorded (:trust/local-diagnostic)
 axiom ingest --kind jsonl-facts \
   --input build/trace-facts.jsonl \
   --observation-kind sm/transition-trace \
-  [--ledger axiom-ledger.db] \
-  --format json
+  --format edn
 ```
+
+An `ingest` exit of 0 confirms parsing only. Add `--ledger PATH` if you need a
+durable copy of a validated event. For a custom harness, supply the
+emitted EDN events in its `:events` vector. A separate ledger does not feed
+`evaluate` or `agent-gate` automatically.
 
 Respect ingestion safety invariants:
 - Inputs are strictly bounded (`4 MiB` max) and UTF-8 validated (`exit 4` on oversized or malformed inputs).

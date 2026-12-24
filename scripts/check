@@ -565,3 +565,11 @@ printf '0009 gates: all developer & agent workflow bridge checks green\n'
 # Spec 0010 gate: 10-scenario reproducible Agent Verification Benchmark
 ./examples/agent-benchmark/run-benchmark.sh >/dev/null
 printf '0010 gate: 10-scenario agent verification benchmark verified (0/9 false accepts, 1/1 true accept, 10/10 deterministic)\n'
+
+# Spec 0011 uses only the Python standard library and the source CLI.
+if command -v python3 >/dev/null 2>&1; then
+  python3 -I test/test_pytest_guard.py
+  printf '0011 gate: pytest test retention checks passed\n'
+else
+  printf '0011 gate skipped: python3 unavailable\n'
+fi
