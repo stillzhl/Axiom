@@ -771,6 +771,19 @@ AXL
     :premise [:and [:>= :x 0] [:<= :x lim]]
     :conclusion [:<= :x lim]))
 AXL
+  cat > "$spec0012_tmp/suite-real-defs.axl" <<'AXL'
+(let [rdiv (keyword "/")]
+  (defformal-suite "synth-live-real-defs"
+    :timeout-ms 10000
+    :defs {:pos-real {:params [[:v :real]]
+                      :return :bool
+                      :body [:> :v [:rat 0 1]]}}
+    :declarations
+    [(defmutant "synth-real-div-mutant"
+       :sorts {:a :real :b :real}
+       :premise [:and [:pos-real :a] [:pos-real :b]]
+       :conclusion [:= [rdiv :a :b] [:rat 1 1]])]))
+AXL
   ./scripts/axiom prove --input "$spec0012_tmp/suite-allow.axl" --z3 "$z3_bin" --require-z3-version "$z3_ver" > "$spec0012_tmp/prove-allow.edn"
   grep -q ':verdict :allow' "$spec0012_tmp/prove-allow.edn" \
     || { printf '0012 prove allow: expected :verdict :allow\n' >&2; exit 1; }
@@ -785,7 +798,14 @@ AXL
   ./scripts/axiom prove --input "$spec0012_tmp/suite-blob.axl" --blob "spec=$spec0012_tmp/blob.json" --z3 "$z3_bin" --require-z3-version "$z3_ver" > "$spec0012_tmp/prove-blob.edn"
   grep -Fq "$blob_sha" "$spec0012_tmp/prove-blob.edn" \
     || { printf '0012 prove blob: expected blob sha256 in report\n' >&2; exit 1; }
-  printf '0012 live Z3 (%s): allow=0, deny=2, version-mismatch=5, blob+json-parse+sha256-text=0\n' "$z3_ver"
+  ./scripts/axiom prove --input "$spec0012_tmp/suite-real-defs.axl" --z3 "$z3_bin" --require-z3-version "$z3_ver" > "$spec0012_tmp/prove-real-defs.edn"
+  grep -q ':verdict :allow' "$spec0012_tmp/prove-real-defs.edn" \
+    || { printf '0012 prove real-defs: expected :verdict :allow\n' >&2; exit 1; }
+  grep -q ':reason :mutant-falsified' "$spec0012_tmp/prove-real-defs.edn" \
+    || { printf '0012 prove real-defs: expected :reason :mutant-falsified\n' >&2; exit 1; }
+  ! grep -q '"/0"' "$spec0012_tmp/prove-real-defs.edn" \
+    || { printf '0012 prove real-defs: unexpected /0 helper in model output\n' >&2; exit 1; }
+  printf '0012 live Z3 (%s): allow=0, deny=2, version-mismatch=5, blob+json-parse+sha256-text=0, real-div+suite-defs=0\n' "$z3_ver"
 else
   printf '0012 live Z3 prove gate skipped: z3 binary not configured (set AXIOM_Z3_BIN or install z3 on PATH)\n'
 fi

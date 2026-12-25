@@ -20,9 +20,11 @@
       (setf pairs (append pairs (list (cons (k "timeout-ms") (i timeout-ms))))))
     (axv:pairs->ax-map pairs)))
 
-(defun make-suite (decls &key (id "synth-suite") timeout-ms)
+(defun make-suite (decls &key (id "synth-suite") defs timeout-ms)
   (let ((pairs (list (cons (k "id") (s id))
                      (cons (k "declarations") (axv:seq->ax-vec decls)))))
+    (when defs
+      (setf pairs (append pairs (list (cons (k "defs") defs)))))
     (when timeout-ms
       (setf pairs (append pairs (list (cons (k "timeout-ms") (i timeout-ms))))))
     (axv:pairs->ax-map pairs)))
@@ -573,3 +575,179 @@
                                       :solve-fn solve-to :z3-version "4.13.0")))
       (assert-ax-equal (k "operational") (axv:ax-map-get-kw rep "verdict"))
       (assert-ax-equal (i 5) (axv:ax-map-get-kw rep "exit-code")))))
+
+(deftest spec0012-smt-model-decimals-and-div-helpers
+  (let* ((sym-map (axv:pairs->ax-map
+                   (list (cons (s "v_z") (s "z"))
+                         (cons (s "v_w") (s "w"))
+                         (cons (s "v_q") (s "q"))
+                         (cons (s "v_nz") (s "nz"))
+                         (cons (s "v_nh") (s "nh"))
+                         (cons (s "v_f1") (s "f1"))
+                         (cons (s "v_f2") (s "f2"))
+                         (cons (s "v_f3") (s "f3"))
+                         (cons (s "v_f4") (s "f4"))
+                         (cons (s "v_x") (s "x"))
+                         (cons (s "v_y") (s "y")))))
+         (model-text "((define-fun v_z () Real 0.0)
+                       (define-fun v_w () Real 120.0)
+                       (define-fun v_q () Real 1.25)
+                       (define-fun v_nz () Real (- 0.0))
+                       (define-fun v_nh () Real (- 1.5))
+                       (define-fun v_f1 () Real (/ 1.0 2.0))
+                       (define-fun v_f2 () Real (/ (- 1.5) 2.0))
+                       (define-fun v_f3 () Real (- (/ 1.0 2.0)))
+                       (define-fun v_f4 () Real (/ 6 4))
+                       (define-fun v_x () Int 7)
+                       (define-fun v_y () Int 2)
+                       (define-fun /0 ((x!0 Real) (x!1 Real)) Real
+                         (ite (and (= x!0 120.0) (= x!1 1.0)) 120.0 0.0))
+                       (define-fun div0 ((x!0 Int) (x!1 Int)) Int 3)
+                       (define-fun mod0 ((x!0 Int) (x!1 Int)) Int 0))")
+         (res (axsmt:parse-model model-text sym-map)))
+    (assert-ax-equal axv:+true+ (axv:ax-map-get-kw res "ok"))
+    (let ((mdl (axv:ax-map-get-kw res "model")))
+      (assert-equal 11 (axv:ax-count mdl))
+      (assert-ax-equal (v (k "rat") (i 0) (i 1)) (axv:ax-map-get-str mdl "z"))
+      (assert-ax-equal (v (k "rat") (i 120) (i 1)) (axv:ax-map-get-str mdl "w"))
+      (assert-ax-equal (v (k "rat") (i 5) (i 4)) (axv:ax-map-get-str mdl "q"))
+      (assert-ax-equal (v (k "rat") (i 0) (i 1)) (axv:ax-map-get-str mdl "nz"))
+      (assert-ax-equal (v (k "rat") (i -3) (i 2)) (axv:ax-map-get-str mdl "nh"))
+      (assert-ax-equal (v (k "rat") (i 1) (i 2)) (axv:ax-map-get-str mdl "f1"))
+      (assert-ax-equal (v (k "rat") (i -3) (i 4)) (axv:ax-map-get-str mdl "f2"))
+      (assert-ax-equal (v (k "rat") (i -1) (i 2)) (axv:ax-map-get-str mdl "f3"))
+      (assert-ax-equal (v (k "rat") (i 3) (i 2)) (axv:ax-map-get-str mdl "f4"))
+      (assert-ax-equal (i 7) (axv:ax-map-get-str mdl "x"))
+      (assert-ax-equal (i 2) (axv:ax-map-get-str mdl "y"))
+      (assert-false (axv:ax-map-contains? mdl (s "/0")))
+      (assert-false (axv:ax-map-contains? mdl (s "div0")))
+      (assert-false (axv:ax-map-contains? mdl (s "mod0")))))
+  ;; Reject malformed decimals, zero denominators, digit-cap overflow, and invalid helpers
+  (let ((over-cap (concatenate 'string
+                               (make-string 2048 :initial-element #\1)
+                               "."
+                               (make-string 2049 :initial-element #\2))))
+    (dolist (bad (list "(model (define-fun r () Real 1.))"
+                       "(model (define-fun r () Real .5))"
+                       "(model (define-fun r () Real 1.2.3))"
+                       "(model (define-fun r () Real (- 1.)))"
+                       "(model (define-fun r () Real (/ 1.0 0.0)))"
+                       "(model (define-fun r () Real (/ 1.5 (- 0.0))))"
+                       "(model (define-fun r () Real (/ 1. 2.0)))"
+                       (format nil "(model (define-fun r () Real ~A))" over-cap)
+                       (format nil "(model (define-fun r () Real (- ~A)))" over-cap)
+                       (format nil "(model (define-fun r () Real (/ ~A 2.0)))" over-cap)
+                       "(model (define-fun f ((x Int)) Int x))"
+                       "(model (define-fun /0 ((x!0 Int) (x!1 Int)) Int 0))"
+                       "(model (define-fun /0 ((x!0 Real)) Real 0.0))"
+                       "(model (define-fun /0 ((x!0 Real) (x!0 Real)) Real 0.0))"
+                       "(model (define-fun div0 ((x!0 Real) (x!1 Real)) Real 0.0))"
+                       "(model (define-fun mod0 ((x!0 Int) (x!1 Int)) Real 0.0))"
+                       "(model (define-fun /0 () Real (lambda ((x Real)) x)))"
+                       "(model (define-fun /0 ((x!0 Real) (x!1 Real)) Real 0.0) (define-fun /0 ((x!0 Real) (x!1 Real)) Real 1.0))"
+                       "(model (define-fun f () Int (lambda ((x Int)) x)))"
+                       "(model (define-fun a () Int (as-array k!0)))"))
+      (let ((r (axsmt:parse-model bad)))
+        (assert-ax-equal axv:+false+ (axv:ax-map-get-kw r "ok") bad)
+        (assert-ax-equal (k "operational") (axv:ax-map-get-kw r "status") bad)
+        (assert-ax-equal (k "malformed-model") (axv:ax-map-get-kw r "reason") bad)))))
+
+(deftest spec0012-smt-suite-level-defs
+  (let* ((sdefs (v (m "name" (s "base-ok")
+                      "params" (v (v (k "z") (k "int")))
+                      "return" (k "bool")
+                      "body" (v (k ">=") (k "z") (i 0)))
+                   (m "name" (s "derived-ok")
+                      "params" (v (v (k "z") (k "int")))
+                      "return" (k "bool")
+                      "body" (v (k "and") (v (k "base-ok") (k "z")) (v (k "<=") (k "z") (i 10))))))
+         (sdefs-alt (v (m "name" (s "base-ok")
+                          "params" (v (v (k "z") (k "int")))
+                          "return" (k "bool")
+                          "body" (v (k ">=") (k "z") (i 1)))
+                       (m "name" (s "derived-ok")
+                          "params" (v (v (k "z") (k "int")))
+                          "return" (k "bool")
+                          "body" (v (k "and") (v (k "base-ok") (k "z")) (v (k "<=") (k "z") (i 10))))))
+         (d-shared (make-decl "proof" "synth-sd-p1"
+                              (m "x" (k "int"))
+                              (v (k "derived-ok") (k "x"))
+                              (v (k "base-ok") (k "x"))))
+         (d-wit (make-decl "witness" "synth-sd-w1"
+                           (m "x" (k "int"))
+                           (v (k "derived-ok") (k "x"))
+                           (v (k "=") (k "x") (i 3))))
+         (d-shadow (make-decl "proof" "synth-sd-shadow"
+                              (m "x" (k "int"))
+                              (v (k "extra-ok") (k "x"))
+                              (v (k ">=") (k "x") (i 5))
+                              :defs (v (m "name" (s "base-ok")
+                                          "params" (v (v (k "z") (k "int")))
+                                          "return" (k "bool")
+                                          "body" (v (k ">=") (k "z") (i 5)))
+                                       (m "name" (s "extra-ok")
+                                          "params" (v (v (k "z") (k "int")))
+                                          "return" (k "bool")
+                                          "body" (v (k "derived-ok") (k "z"))))))
+         (suite (make-suite (list d-shared d-wit d-shadow) :defs sdefs :timeout-ms 5000))
+         (suite-alt (make-suite (list d-shared d-wit d-shadow) :defs sdefs-alt :timeout-ms 5000))
+         (norm (axsmt:validate-suite! suite)))
+    ;; Suite-level :defs preserved on normalized suite, not duplicated onto declarations
+    (assert-true (axv:ax-map-contains-kw? norm "defs"))
+    (assert-false (axv:ax-map-contains-kw?
+                   (svref (axv:ax-vec-items (axv:ax-map-get-kw norm "declarations")) 0)
+                   "defs"))
+    ;; Emitted script for d-shadow replaces base-ok in place (exactly 1 define-fun f_base_mok)
+    (let ((scr-shadow (axsmt:emit-script d-shadow :negated-conclusion :suite-defs sdefs)))
+      (assert-equal 1 (count-substr "(define-fun f_base_mok " scr-shadow))
+      (assert-substr "(define-fun f_derived_mok " scr-shadow)
+      (assert-substr "(define-fun f_extra_mok " scr-shadow)
+      (assert-substr "(>= b_" scr-shadow)
+      (assert-false (search " 0)" scr-shadow :test #'char=))
+      (assert-substr " 5)" scr-shadow))
+    ;; suite-digest sensitivity (including empty declarations suite)
+    (assert-not-equal (axsmt:suite-digest suite :z3-version "4.13.3")
+                      (axsmt:suite-digest suite-alt :z3-version "4.13.3"))
+    (assert-not-equal (axsmt:suite-digest (make-suite nil :defs sdefs) :z3-version "4.13.3")
+                      (axsmt:suite-digest (make-suite nil :defs sdefs-alt) :z3-version "4.13.3"))
+    ;; evaluate-suite + verify-proof-evidence match with :suite-defs, defer without/with drifted :suite-defs
+    (let* ((solve-ok (lambda (q)
+                       (let ((exp (axv:kw-full-name (axv:ax-map-get-kw q "expected"))))
+                         (make-fake-solve-map exp :raw-status exp :followup-status exp))))
+           (rep (axsmt:evaluate-suite suite :solve-fn solve-ok :z3-version "4.13.3" :admission-p t))
+           (ev0 (svref (axv:ax-vec-items (axv:ax-map-get-kw rep "declarations")) 0))
+           (ev2 (svref (axv:ax-vec-items (axv:ax-map-get-kw rep "declarations")) 2))
+           (vr0-ok (axsmt:verify-proof-evidence d-shared ev0 :expected-z3-version "4.13.3" :timeout-ms 5000 :suite-defs sdefs))
+           (vr2-ok (axsmt:verify-proof-evidence d-shadow ev2 :expected-z3-version "4.13.3" :timeout-ms 5000 :suite-defs sdefs))
+           (vr0-drift (axsmt:verify-proof-evidence d-shared ev0 :expected-z3-version "4.13.3" :timeout-ms 5000 :suite-defs sdefs-alt)))
+      (assert-ax-equal (k "allow") (axv:ax-map-get-kw rep "verdict"))
+      (assert-ax-equal (k "allow") (axv:ax-map-get-kw vr0-ok "verdict"))
+      (assert-ax-equal (k "allow") (axv:ax-map-get-kw vr2-ok "verdict"))
+      (assert-ax-equal (k "defer") (axv:ax-map-get-kw vr0-drift "verdict"))
+      (assert-ax-equal (k "stale-evidence") (axv:ax-map-get-kw vr0-drift "reason"))
+      ;; Invalid suite :defs rejected with :invalid even with empty :declarations
+      (assert-axiom-error (:invalid :reason "invalid-def")
+        (axsmt:validate-suite! (make-suite nil :defs (i 42))))
+      (assert-axiom-error (:invalid :reason "sort-mismatch")
+        (axsmt:validate-suite!
+         (make-suite nil :defs (m "bad" (m "params" (v (v (k "x") (k "int")))
+                                           "return" (k "bool")
+                                           "body" (v (k "+") (k "x") (i 1)))))))
+      (assert-axiom-error (:invalid :reason "invalid-def")
+        (axsmt:validate-suite!
+         (make-suite nil :defs (m "and" (m "params" (v (v (k "x") (k "int")))
+                                           "return" (k "bool")
+                                           "body" axv:+true+)))))
+      (assert-axiom-error (:invalid :reason "duplicate-def")
+        (axsmt:validate-suite!
+         (make-suite nil :defs (v (m "name" (s "f") "params" (v) "return" (k "bool") "body" axv:+true+)
+                                  (m "name" (s "f") "params" (v) "return" (k "bool") "body" axv:+false+)))))
+      ;; Even when declaration shadows a suite def name, broken suite :defs still fails verify-proof-evidence
+      (assert-axiom-error (:invalid :reason "sort-mismatch")
+        (axsmt:verify-proof-evidence
+         d-shadow ev2
+         :expected-z3-version "4.13.3" :timeout-ms 5000
+         :suite-defs (v (m "name" (s "base-ok")
+                           "params" (v (v (k "z") (k "int")))
+                           "return" (k "bool")
+                           "body" (v (k "+") (k "z") (i 1)))))))))
