@@ -1,0 +1,255 @@
+;;; Spec 0012 Stage 1: Formal meta-capabilities bootstrap harness expecting :defer (exit 3).
+;;; Defines the 4-task DAG (T1 -> {T2, T3} -> T4), quarantines an unverified self-claim,
+;;; and blocks admission until all 4 required observation domains are supplied.
+
+(defmacro defspec0012-harness [project-id events]
+  `(defharness ~project-id
+     :specs [(defspec "spec-0012-core" "r1" :accepted)
+             (defspec "spec-0012-z3-bridge" "r1" :accepted)]
+     :required-observations #{:smt/proof-audit
+                              :logic/eval-audit
+                              :relation/table-audit
+                              :core/purity-scan}
+     :obligations
+     (into [(defobligation "ob-unit-logic-arith" :test-suite
+              :suite "spec0012-logic"
+              :profile "grounded-arith-and-sets")
+            (defobligation "ob-unit-relation-tables" :test-suite
+              :suite "spec0012-relation"
+              :profile "cartesian-domains")
+            (defobligation "ob-unit-smt-lowering" :test-suite
+              :suite "spec0012-smt"
+              :profile "smtlib2-compiler")
+            (defobligation "ob-no-vacuous-proof" :trace-invariant
+              :invariant :no-vacuous-proof-admitted)
+            (defobligation "ob-no-solver-unknown" :trace-invariant
+              :invariant :no-inconclusive-solver-admitted)
+            (defobligation "ob-no-silent-mutant" :trace-invariant
+              :invariant :no-silent-mutant-accepted)
+            (defobligation "ob-no-unsafe-arith" :trace-invariant
+              :invariant :no-unsafe-arith-satisfied)
+            (defobligation "ob-no-incomplete-relation" :trace-invariant
+              :invariant :no-incomplete-relation-allowed)
+            (defobligation "ob-no-core-impurity" :trace-invariant
+              :invariant :no-impure-core-module)
+            (defobligation "ob-no-missing-check" :trace-invariant
+              :invariant :no-missing-check-evidence)
+            (defobligation "ob-spec0012-gate-proved" :horn-goal
+              :goal [:spec0012-meta-verified "run-1"])
+            (defobligation "ob-prop-smt-roundtrip" :property
+              :suite "spec0012-smt-prop"
+              :profile "canonical-determinism"
+              :min-seeds 100)]
+           (deffault-matrix "fm-solver-faults"
+             {:faults [:solver-timeout :version-mismatch]
+              :topologies [:bounded-subprocess]
+              :durations [10]
+              :suite "spec0012-z3-faults"
+              :profile "fail-closed"}))
+     :rules
+     [(defrule vacuous-proof-premise-leak [:vacuous-proof-admitted ?pid] :-
+        [:proof-check ?pid ?prem ?neg :admitted]
+        [:not= ?prem :sat])
+      (defrule vacuous-proof-neg-leak [:vacuous-proof-admitted ?pid] :-
+        [:proof-check ?pid ?prem ?neg :admitted]
+        [:not= ?neg :unsat])
+      (defrule unpinned-solver-leak [:inconclusive-solver-admitted ?qid] :-
+        [:solver-run ?qid ?ver ?expected ?actual :admitted]
+        [:not= ?ver :pinned])
+      (defrule bad-expected-solver-leak [:inconclusive-solver-admitted ?qid] :-
+        [:solver-run ?qid ?ver ?expected ?actual :admitted]
+        (not [:in ?expected #{:sat :unsat}]))
+      (defrule mismatch-solver-leak [:inconclusive-solver-admitted ?qid] :-
+        [:solver-run ?qid ?ver ?expected ?actual :admitted]
+        [:not= ?actual ?expected])
+      (defrule mutant-premise-leak [:silent-mutant-accepted ?mid] :-
+        [:mutant-check ?mid ?prem ?neg :control-ok]
+        [:not= ?prem :sat])
+      (defrule broken-mutant-control [:silent-mutant-accepted ?mid] :-
+        [:mutant-check ?mid ?prem ?neg :control-ok]
+        [:not= ?neg :sat])
+      (defrule unsafe-arith-leak [:unsafe-arith-satisfied ?aid] :-
+        [:arith-eval ?aid ?status :satisfied]
+        [:not= ?status :bounded-int64])
+      (defrule relation-count-mismatch-leak [:incomplete-relation-allowed ?rid] :-
+        [:relation-eval ?rid ?obs ?exp ?dup ?violations :allow]
+        [:not= ?obs ?exp])
+      (defrule duplicate-relation-leak [:incomplete-relation-allowed ?rid] :-
+        [:relation-eval ?rid ?obs ?exp ?dup ?violations :allow]
+        [:not= ?dup :distinct])
+      (defrule relation-violation-leak [:incomplete-relation-allowed ?rid] :-
+        [:relation-eval ?rid ?obs ?exp ?dup ?violations :allow]
+        [:not= ?violations 0])
+      (defrule core-purity-breach [:impure-core-module ?mod] :-
+        [:purity-scan ?mod ?finding]
+        [:not= ?finding :clean])
+      (defrule proof-subject [:proof-subject ?pid] :-
+        [:proof-check ?pid ?_ ?_ ?_])
+      (defrule query-subject [:query-subject ?qid] :-
+        [:solver-run ?qid ?_ ?_ ?_ ?_])
+      (defrule mutant-subject [:mutant-subject ?mid] :-
+        [:mutant-check ?mid ?_ ?_ ?_])
+      (defrule arith-subject [:arith-subject ?aid] :-
+        [:arith-eval ?aid ?_ ?_])
+      (defrule relation-subject [:relation-subject ?rid] :-
+        [:relation-eval ?rid ?_ ?_ ?_ ?_ ?_])
+      (defrule scanned-module [:scanned-module ?mod] :-
+        [:purity-scan ?mod ?_])
+      (defrule missing-proof-check [:missing-check-evidence :proof ?pid] :-
+        [:smt/proof-audit ?run ?_ ?_ ?_ ?_ ?_ ?_]
+        [:proof-id ?pid]
+        (not [:proof-check ?pid :sat :unsat :admitted]))
+      (defrule missing-query-check [:missing-check-evidence :query ?qid] :-
+        [:smt/proof-audit ?run ?_ ?_ ?_ ?_ ?_ ?_]
+        [:query-id ?qid]
+        (not [:solver-run ?qid :pinned :sat :sat :admitted])
+        (not [:solver-run ?qid :pinned :unsat :unsat :admitted]))
+      (defrule missing-mutant-check [:missing-check-evidence :mutant ?mid] :-
+        [:smt/proof-audit ?run ?_ ?_ ?_ ?_ ?_ ?_]
+        [:mutant-id ?mid]
+        (not [:mutant-check ?mid :sat :sat :control-ok]))
+      (defrule missing-arith-check [:missing-check-evidence :arith ?aid] :-
+        [:logic/eval-audit ?run]
+        [:arith-id ?aid]
+        (not [:arith-eval ?aid :bounded-int64 :satisfied]))
+      (defrule missing-relation-check [:missing-check-evidence :relation ?rid] :-
+        [:relation/table-audit ?run]
+        [:relation-id ?rid]
+        (not [:relation-eval ?rid ?n ?n :distinct 0 :allow]))
+      (defrule missing-purity-check [:missing-check-evidence :purity ?mod] :-
+        [:core/purity-scan ?run]
+        [:core-module ?mod]
+        (not [:purity-scan ?mod :clean]))
+      (defrule meta-suite-verified [:spec0012-meta-verified ?run] :-
+        [:smt/proof-audit ?run ?pid ?qid ?mid ?aid ?rid ?mod]
+        [:logic/eval-audit ?run]
+        [:relation/table-audit ?run]
+        [:core/purity-scan ?run]
+        [:proof-id ?pid]
+        [:proof-check ?pid :sat :unsat :admitted]
+        [:query-id ?qid]
+        [:solver-run ?qid :pinned ?expected ?expected :admitted]
+        [:in ?expected #{:sat :unsat}]
+        [:mutant-id ?mid]
+        [:mutant-check ?mid :sat :sat :control-ok]
+        [:arith-id ?aid]
+        [:arith-eval ?aid :bounded-int64 :satisfied]
+        [:relation-id ?rid]
+        [:relation-eval ?rid ?n ?n :distinct 0 :allow]
+        [:core-module "src/logic.lisp"]
+        [:purity-scan "src/logic.lisp" :clean]
+        [:core-module "src/relation.lisp"]
+        [:purity-scan "src/relation.lisp" :clean]
+        [:core-module "src/smt.lisp"]
+        [:purity-scan "src/smt.lisp" :clean]
+        [:core-module "src/axl.lisp"]
+        [:purity-scan "src/axl.lisp" :clean]
+        [:core-module "src/harness.lisp"]
+        [:purity-scan "src/harness.lisp" :clean]
+        (not [:vacuous-proof-admitted ?pid])
+        (not [:inconclusive-solver-admitted ?qid])
+        (not [:silent-mutant-accepted ?mid])
+        (not [:unsafe-arith-satisfied ?aid])
+        (not [:incomplete-relation-allowed ?rid])
+        (not [:impure-core-module ?mod])
+        (not [:missing-check-evidence :proof ?pid])
+        (not [:missing-check-evidence :query ?qid])
+        (not [:missing-check-evidence :mutant ?mid])
+        (not [:missing-check-evidence :arith ?aid])
+        (not [:missing-check-evidence :relation ?rid])
+        (not [:missing-check-evidence :purity ?mod]))]
+     :invariants
+     [(definvariant no-vacuous-proof-admitted
+        [:forall [?pid :proof-subject]
+          (not [:vacuous-proof-admitted ?pid])]
+        :severity :deny)
+      (definvariant no-inconclusive-solver-admitted
+        [:forall [?qid :query-subject]
+          (not [:inconclusive-solver-admitted ?qid])]
+        :severity :deny)
+      (definvariant no-silent-mutant-accepted
+        [:forall [?mid :mutant-subject]
+          (not [:silent-mutant-accepted ?mid])]
+        :severity :deny)
+      (definvariant no-unsafe-arith-satisfied
+        [:forall [?aid :arith-subject]
+          (not [:unsafe-arith-satisfied ?aid])]
+        :severity :deny)
+      (definvariant no-incomplete-relation-allowed
+        [:forall [?rid :relation-subject]
+          (not [:incomplete-relation-allowed ?rid])]
+        :severity :deny)
+      (definvariant no-impure-core-module
+        [:forall [?mod :scanned-module]
+          (not [:impure-core-module ?mod])]
+        :severity :deny)
+      (definvariant no-missing-check-evidence
+        [:and
+         [:forall [?pid :proof-id]
+           (not [:missing-check-evidence :proof ?pid])]
+         [:forall [?qid :query-id]
+           (not [:missing-check-evidence :query ?qid])]
+         [:forall [?mid :mutant-id]
+           (not [:missing-check-evidence :mutant ?mid])]
+         [:forall [?aid :arith-id]
+           (not [:missing-check-evidence :arith ?aid])]
+         [:forall [?rid :relation-id]
+           (not [:missing-check-evidence :relation ?rid])]
+         [:forall [?mod :core-module]
+           (not [:missing-check-evidence :purity ?mod])]]
+        :severity :deny)]
+     :tasks
+     [(deftask "T1-logic-grounded-builtins"
+        :spec "spec-0012-core"
+        :scope #{"src/packages.lisp" "src/logic.lisp" "test/"}
+        :obligations #{"ob-unit-logic-arith"
+                       "ob-no-unsafe-arith"
+                       "ob-no-core-impurity"})
+      (deftask "T2-pure-relation-engine"
+        :spec "spec-0012-core"
+        :depends-on #{"T1-logic-grounded-builtins"}
+        :scope #{"src/packages.lisp"
+                 "src/relation.lisp"
+                 "src/harness.lisp"
+                 "stdlib/prelude.axl"
+                 "build.lisp"
+                 "test/"}
+        :obligations #{"ob-unit-relation-tables"
+                       "ob-no-incomplete-relation"})
+      (deftask "T3-pure-smt-compiler"
+        :spec "spec-0012-core"
+        :depends-on #{"T1-logic-grounded-builtins"}
+        :scope #{"src/packages.lisp"
+                 "src/smt.lisp"
+                 "src/axl.lisp"
+                 "src/harness.lisp"
+                 "stdlib/prelude.axl"
+                 "build.lisp"
+                 "test/"}
+        :obligations #{"ob-unit-smt-lowering"
+                       "ob-no-vacuous-proof"
+                       "ob-no-silent-mutant"})
+      (deftask "T4-z3-adapter-and-cli"
+        :spec "spec-0012-z3-bridge"
+        :depends-on #{"T2-pure-relation-engine" "T3-pure-smt-compiler"}
+        :scope #{"src/packages.lisp"
+                 "src/adapters/z3.lisp"
+                 "src/cli.lisp"
+                 "build.lisp"
+                 "scripts/check"
+                 "test/"
+                 "examples/"
+                 "specs/0012-formal-proofs-and-relations/"}
+        :obligations #{"ob-no-solver-unknown"
+                       "ob-no-missing-check"
+                       "ob-spec0012-gate-proved"
+                       "ob-prop-smt-roundtrip"
+                       "fm-solver-faults-0"
+                       "fm-solver-faults-1"})]
+     :events ~events))
+
+(defspec0012-harness "spec-0012-bootstrap-defer"
+  [{:id "ev-claim-ready"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:spec0012-meta-verified "run-1"]}}])

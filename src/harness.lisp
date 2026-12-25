@@ -17,11 +17,13 @@
     ("fault-matrix" "Cartesian fault-injection campaign (fault x topology x duration) with failure tracking.")
     ("trace-invariant" "Kleene K3 quantified formula evaluated over observed execution trace predicates.")
     ("horn-goal" "Stratified Horn-clause goal query evaluated against observed facts and derived rules.")
-    ("model-check" "Bounded state-space exploration checking safety/liveness properties.")))
+    ("model-check" "Bounded state-space exploration checking safety/liveness properties.")
+    ("relation-table" "Finite Cartesian relation-table completeness and row-invariant check.")
+    ("formal-proof" "Bounded SMT-LIB2 formal proof, witness, or mutant suite evaluated live or against digest-bound evidence.")))
 
 (defparameter +valid-obligation-kinds+
   '("test-suite" "simulation" "property" "fault-matrix"
-    "trace-invariant" "horn-goal" "model-check"))
+    "trace-invariant" "horn-goal" "model-check" "relation-table" "formal-proof"))
 
 (defun truth-values-catalog ()
   '(("satisfied" "Kleene K3 true: positively established by fresh pinned evidence or ground facts.")
@@ -264,7 +266,32 @@
               (axv:ensure! (or inline-expr
                                (and inv-ref
                                     (member (kw-name-str inv-ref) inv-ids :test #'string=)))
-                           ":trace-invariant obligation requires valid :invariant or :expr" nil)))))
+                           ":trace-invariant obligation requires valid :invariant or :expr" nil)))
+          (when (string= ks "relation-table")
+            (let ((rel-model (axv:ax-map-get-kw ob "relation"))
+                  (rel-rows (axv:ax-map-get-kw ob "rows")))
+              (axv:ensure! (and rel-model (axv:ax-map-p rel-model))
+                           ":relation-table obligation requires :relation model map" nil)
+              (axrel:compile-model rel-model)
+              (when (and rel-rows (not (axv:ax-nil-p rel-rows)))
+                (axv:ensure! (axv:ax-vec-p rel-rows)
+                             ":relation-table :rows must be a vector" nil))))
+          (when (string= ks "formal-proof")
+            (let ((suite (axv:ax-map-get-kw ob "suite"))
+                  (decl (axv:ax-map-get-kw ob "declaration")))
+              (axv:ensure! (or (and suite (not (axv:ax-nil-p suite)) (axv:ax-map-p suite))
+                               (and decl (not (axv:ax-nil-p decl)) (axv:ax-map-p decl)))
+                           ":formal-proof obligation requires :suite or :declaration map" nil)
+              (when (and suite (not (axv:ax-nil-p suite))
+                         decl (not (axv:ax-nil-p decl)))
+                (axv:invalid! ":formal-proof obligation accepts :suite or :declaration, not both" nil))
+              (if (and suite (not (axv:ax-nil-p suite)))
+                  (axsmt:validate-suite! suite)
+                  (axsmt:validate-declaration! decl))
+              (when (axv:ax-map-contains-kw? ob "require-z3-version")
+                (let ((rv (axv:ax-map-get-kw ob "require-z3-version")))
+                  (unless (or (axv:ax-nil-p rv) (axv:ax-str-p rv))
+                    (axv:invalid! ":require-z3-version must be a string or nil" nil))))))))
       ;; Validate tasks (spec reference, DAG, scope paths, obligation refs)
       (dolist (tk task-list)
         (let ((sp-ref (axv:ax-map-get-kw tk "spec")))
@@ -325,15 +352,39 @@
          (axv:invalid! "Observation fact map requires :atom or :fact" nil)))
     (t (axv:invalid! "Observation fact must be tuple vector or {:atom ...}" nil))))
 
+(defun collect-rule-head-preds (harness)
+  (let ((preds (make-hash-table :test #'equal)))
+    (dolist (r (coll-items (axv:ax-map-get-kw harness "rules")))
+      (let ((hd (axv:ax-map-get-kw r "head")))
+        (when (and (axv:ax-vec-p hd) (plusp (length (axv:ax-vec-items hd))))
+          (let ((pred (kw-name-str (svref (axv:ax-vec-items hd) 0))))
+            (when pred
+              (setf (gethash pred preds) t))))))
+    preds))
+
+(defun reject-spoofed-rule-head! (fact-vec rule-head-preds source)
+  (when (and (axv:ax-vec-p fact-vec)
+             (plusp (length (axv:ax-vec-items fact-vec))))
+    (let ((pred (kw-name-str (svref (axv:ax-vec-items fact-vec) 0))))
+      (when (and pred (gethash pred rule-head-preds))
+        (axv:invalid! "Observation fact cannot assert derived rule-head predicate"
+                      (axv:ax-map-of "reason" (axv:kw "rule-head-spoof")
+                                     "predicate" (axv:kw pred)
+                                     "source" (axv:kw source)))))))
+
 (defun collect-replay-state (harness)
-  (let ((base-facts nil)
+  (let ((rule-head-preds (collect-rule-head-preds harness))
+        (base-facts nil)
         (present-obs nil)
         (incomplete-obs nil)
         (quarantined nil)
-        (evidence-by-ob (make-hash-table :test #'equal)))
+        (evidence-by-ob (make-hash-table :test #'equal))
+        (rows-by-kind (make-hash-table :test #'equal)))
     ;; Optional top-level :facts vector
     (dolist (f (coll-items (axv:ax-map-get-kw harness "facts")))
-      (push (extract-fact-item f) base-facts))
+      (let ((fv (extract-fact-item f)))
+        (reject-spoofed-rule-head! fv rule-head-preds "facts")
+        (push fv base-facts)))
     ;; Events replay in order
     (dolist (ev (coll-items (axv:ax-map-get-kw harness "events")))
       (let* ((etype (axv:ax-map-get-kw ev "type"))
@@ -348,15 +399,25 @@
                             (axv:ax-map-get-kw payload "domain")
                             (axv:ax-map-get-kw payload "kind")))
                  (comp (axv:ax-map-get-kw payload "complete?"))
-                 (facts (axv:ax-map-get-kw payload "facts")))
+                 (facts (axv:ax-map-get-kw payload "facts"))
+                 (rows (axv:ax-map-get-kw payload "rows"))
+                 (okind-str nil))
              (when okind
                (let ((ks (kw-name-str okind)))
                  (when ks
+                   (setf okind-str ks)
                    (pushnew ks present-obs :test #'string=)
                    (when (and comp (axv:ax-bool-p comp) (not (axv:ax-bool-val comp)))
                      (pushnew ks incomplete-obs :test #'string=)))))
              (dolist (f (coll-items facts))
-               (push (extract-fact-item f) base-facts))))
+               (let ((fv (extract-fact-item f)))
+                 (reject-spoofed-rule-head! fv rule-head-preds "observation-recorded")
+                 (push fv base-facts)))
+             (when (and okind-str rows (not (axv:ax-nil-p rows)))
+               (axv:ensure! (axv:ax-vec-p rows) "Observation :rows must be a vector" nil)
+               (setf (gethash okind-str rows-by-kind)
+                     (append (gethash okind-str rows-by-kind)
+                             (coerce (axv:ax-vec-items rows) 'list))))))
           ((string= ename "evidence-recorded")
            (let ((ob-id (axv:ax-map-get-kw payload "obligation")))
              (when (axv:id-val-p ob-id)
@@ -365,7 +426,8 @@
             (nreverse present-obs)
             (nreverse incomplete-obs)
             (nreverse quarantined)
-            evidence-by-ob)))
+            evidence-by-ob
+            rows-by-kind)))
 
 (defun evaluate-evidence-obligation (ob evs harness)
   (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
@@ -496,7 +558,256 @@
               "obligation/truth" (axv:kw "unknown")
               "obligation/reason" (axv:kw "inconclusive-evidence"))))))))
 
-(defun eval-single-obligation (ob kb inv-by-id evidence-by-ob harness)
+(defun extract-first-reason (decls target-verdict)
+  (when (axv:ax-vec-p decls)
+    (loop for d across (axv:ax-vec-items decls)
+          when (axv:kw-is (axv:ax-map-get-kw d "verdict") nil target-verdict)
+            do (let ((r (axv:ax-map-get-kw d "reason")))
+                 (when (and r (not (axv:ax-nil-p r)))
+                   (return r))))))
+
+(defun collect-suite-script-digests (decls-vec)
+  (let ((pairs nil))
+    (when (axv:ax-vec-p decls-vec)
+      (loop for d across (axv:ax-vec-items decls-vec)
+            for did = (axv:ax-map-get-kw d "id")
+            for sd = (axv:ax-map-get-kw d "script-digests")
+            when (and (axv:ax-str-p did) (axv:ax-map-p sd))
+              do (push (cons did sd) pairs)))
+    (axv:pairs->ax-map (nreverse pairs))))
+
+(defun normalize-opt-z3-ver-str (v)
+  (cond
+    ((or (null v) (axv:ax-nil-p v)) nil)
+    ((stringp v) v)
+    ((axv:ax-str-p v) (axv:ax-str-val v))
+    (t (axv:invalid! "z3-version must be a string or nil" nil))))
+
+(defun evaluate-relation-obligation (ob rows-by-kind)
+  (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
+         (ob-kind (axv:ax-map-get-kw ob "kind"))
+         (model (axv:ax-map-get-kw ob "relation"))
+         (inline-rows (axv:ax-map-get-kw ob "rows"))
+         (obs-kind (or (axv:ax-map-get-kw ob "observation-kind")
+                       (axv:ax-map-get-kw ob "from-observation")))
+         (rows (cond
+                 ((and inline-rows (not (axv:ax-nil-p inline-rows))) inline-rows)
+                 ((and obs-kind (not (axv:ax-nil-p obs-kind)))
+                  (let ((ks (kw-name-str obs-kind)))
+                    (axv:seq->ax-vec (when ks (gethash ks rows-by-kind)))))
+                 (t (axv:ax-vec-of))))
+         (rep (axrel:check model rows))
+         (res (axv:ax-map-get-kw rep "result"))
+         (truth (cond
+                  ((axv:kw-is res nil "allow") (axv:kw "satisfied"))
+                  ((axv:kw-is res nil "deny") (axv:kw "violated"))
+                  (t (axv:kw "unknown"))))
+         (reason (cond
+                   ((axv:kw-is res nil "allow") (axv:kw "relation-complete"))
+                   ((axv:kw-is res nil "deny") (axv:kw "relation-violation"))
+                   (t (or (axv:ax-map-get-kw rep "reason") (axv:kw "incomplete-coverage")))))
+         (out (axv:ax-map-of
+               "obligation/id" (axv:make-ax-str ob-id)
+               "obligation/kind" ob-kind
+               "obligation/truth" truth
+               "obligation/reason" reason
+               "obligation/report" rep)))
+    (when (axv:kw-is res nil "deny")
+      (setf out (axv:ax-map-assoc-kw
+                 out "obligation/counterexamples"
+                 (axv:ax-vec-of (axv:ax-map-get-kw rep "counterexample")))))
+    out))
+
+(defun normalize-formal-suite-from-ob (ob)
+  (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
+         (suite (axv:ax-map-get-kw ob "suite"))
+         (decl (axv:ax-map-get-kw ob "declaration"))
+         (ob-tmo (axv:ax-map-get-kw ob "timeout-ms")))
+    (cond
+      ((and suite (not (axv:ax-nil-p suite)))
+       (if (and ob-tmo (not (axv:ax-nil-p ob-tmo)) (not (axv:ax-map-contains-kw? suite "timeout-ms")))
+           (axv:ax-map-assoc-kw suite "timeout-ms" ob-tmo)
+           suite))
+      (t
+       (let ((base (axv:ax-map-of
+                    "schema/version" (axv:make-ax-int 1)
+                    "id" (axv:make-ax-str ob-id)
+                    "declarations" (axv:ax-vec-of decl))))
+         (if (and ob-tmo (not (axv:ax-nil-p ob-tmo)))
+             (axv:ax-map-assoc-kw base "timeout-ms" ob-tmo)
+             base))))))
+
+(defun evaluate-formal-proof-obligation (ob evs harness &key solve-fn z3-version blob-digests)
+  (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
+         (ob-kind (axv:ax-map-get-kw ob "kind"))
+         (suite (normalize-formal-suite-from-ob ob))
+         (norm-suite (axsmt:validate-suite! suite))
+         (cli-ver (normalize-opt-z3-ver-str z3-version))
+         (ob-ver (normalize-opt-z3-ver-str (axv:ax-map-get-kw ob "require-z3-version")))
+         (eff-ver (cond
+                    ((and cli-ver ob-ver (string/= cli-ver ob-ver))
+                     (return-from evaluate-formal-proof-obligation
+                       (axv:ax-map-of
+                        "obligation/id" (axv:make-ax-str ob-id)
+                        "obligation/kind" ob-kind
+                        "obligation/truth" (axv:kw "operational")
+                        "obligation/reason" (axv:kw "version-mismatch"))))
+                    (t (or cli-ver ob-ver))))
+         (suite-tmo (when (axv:ax-map-contains-kw? norm-suite "timeout-ms")
+                      (axv:ax-int-val (axv:ax-map-get-kw norm-suite "timeout-ms")))))
+    (cond
+      ;; Path (a): Live solver injection (always requires CLI pin via cli-ver)
+      (solve-fn
+       (let* ((rep (axsmt:evaluate-suite norm-suite
+                                         :solve-fn solve-fn
+                                         :z3-version cli-ver
+                                         :blob-digests blob-digests
+                                         :timeout-ms suite-tmo
+                                         :admission-p t))
+              (verdict (axv:ax-map-get-kw rep "verdict"))
+              (decls (axv:ax-map-get-kw rep "declarations"))
+              (sdigs (collect-suite-script-digests decls))
+              (truth (cond
+                       ((axv:kw-is verdict nil "allow") (axv:kw "satisfied"))
+                       ((axv:kw-is verdict nil "deny") (axv:kw "violated"))
+                       ((axv:kw-is verdict nil "operational") (axv:kw "operational"))
+                       (t (axv:kw "unknown"))))
+              (rep-reason (axv:ax-map-get-kw rep "reason"))
+              (reason (cond
+                        ((axv:kw-is verdict nil "allow") (axv:kw "formal-proof-verified"))
+                        ((axv:kw-is verdict nil "deny")
+                         (or (extract-first-reason decls "deny") (axv:kw "formal-proof-failed")))
+                        ((axv:kw-is verdict nil "operational")
+                         (or (extract-first-reason decls "operational") (axv:kw "solver-error")))
+                        (t (or (when (and rep-reason (not (axv:ax-nil-p rep-reason))) rep-reason)
+                               (extract-first-reason decls "defer")
+                               (axv:kw "solver-unknown")))))
+              (out (axv:ax-map-of
+                    "obligation/id" (axv:make-ax-str ob-id)
+                    "obligation/kind" ob-kind
+                    "obligation/truth" truth
+                    "obligation/reason" reason
+                    "obligation/script-digests" sdigs
+                    "obligation/report" rep)))
+         (when (axv:kw-is verdict nil "deny")
+           (let ((ctrs (loop for d across (axv:ax-vec-items decls)
+                             when (axv:kw-is (axv:ax-map-get-kw d "verdict") nil "deny")
+                               collect (axv:ax-map-of
+                                        "declaration" (axv:ax-map-get-kw d "id")
+                                        "reason" (axv:ax-map-get-kw d "reason")
+                                        "model" (axv:ax-map-get-kw d "model")))))
+             (setf out (axv:ax-map-assoc-kw out "obligation/counterexamples" (axv:seq->ax-vec ctrs)))))
+         out))
+      ;; Path (b): Offline digest-bound evidence verification
+      ((null evs)
+       (axv:ax-map-of
+        "obligation/id" (axv:make-ax-str ob-id)
+        "obligation/kind" ob-kind
+        "obligation/truth" (axv:kw "unknown")
+        "obligation/reason" (axv:kw "missing-evidence")))
+      (t
+       (let* ((ev (first evs))
+              (decls-arr (axv:ax-vec-items (axv:ax-map-get-kw norm-suite "declarations")))
+              (cand (axv:ax-map-get-kw harness "candidate"))
+              (exp-cdig (when (and cand (axv:ax-map-p cand)
+                                   (axv:ax-str-p (axv:ax-map-get-kw cand "contract-digest")))
+                          (axv:ax-str-val (axv:ax-map-get-kw cand "contract-digest"))))
+              (ev-cdig (axv:ax-map-get-kw ev "contract-digest"))
+              (ev-blobs (axv:ax-map-get-kw ev "blob-digests"))
+              (ev-decls (axv:ax-map-get-kw ev "declarations"))
+              (single-p (= (length decls-arr) 1)))
+         (when (and ev-decls (not (axv:ax-nil-p ev-decls))
+                    (not (or (axv:ax-map-p ev-decls) (axv:ax-vec-p ev-decls))))
+           (axv:invalid! "Formal-proof evidence :declarations must be a map or vector"
+                         (axv:ax-map-of "reason" (axv:kw "malformed-evidence"))))
+         (when (and (not single-p) (or (null ev-decls) (axv:ax-nil-p ev-decls)))
+           (axv:invalid! "Multi-declaration formal-proof evidence requires :declarations"
+                         (axv:ax-map-of "reason" (axv:kw "malformed-evidence"))))
+         (let ((decls-by-id (make-hash-table :test #'equal)))
+           (when (and ev-decls (axv:ax-map-p ev-decls))
+             (loop for (k . v) across (axv:ax-map-entries ev-decls)
+                   for ks = (kw-name-str k)
+                   when ks do (setf (gethash ks decls-by-id) v)))
+           (when (and ev-decls (axv:ax-vec-p ev-decls))
+             (loop for item across (axv:ax-vec-items ev-decls)
+                   do (unless (and (axv:ax-map-p item) (axv:ax-map-contains-kw? item "id"))
+                        (axv:invalid! "Each declaration evidence entry must be a map with :id"
+                                      (axv:ax-map-of "reason" (axv:kw "malformed-evidence"))))
+                      (setf (gethash (axv:ax-str-val (axv:ax-map-get-kw item "id")) decls-by-id) item)))
+           (let ((decl-results
+                   (loop for d across decls-arr
+                         for did = (axv:ax-str-val (axv:ax-map-get-kw d "id"))
+                         for d-tmo = (if (axv:ax-map-contains-kw? d "timeout-ms")
+                                         (axv:ax-int-val (axv:ax-map-get-kw d "timeout-ms"))
+                                         suite-tmo)
+                         for de = (if (and ev-decls (not (axv:ax-nil-p ev-decls)))
+                                      (gethash did decls-by-id)
+                                      ev)
+                         collect (if (null de)
+                                     (axv:ax-map-of
+                                      "id" (axv:make-ax-str did)
+                                      "verdict" (axv:kw "defer")
+                                      "reason" (axv:kw "missing-evidence")
+                                      "exit-code" (axv:make-ax-int 3)
+                                      "z3-version" (if eff-ver (axv:make-ax-str eff-ver) axv:+nil+)
+                                      "model" axv:+nil+)
+                                     (let* ((vr (axsmt:verify-proof-evidence d de
+                                                                             :expected-z3-version eff-ver
+                                                                             :timeout-ms d-tmo))
+                                            (enriched (axv:ax-map-assoc-kw vr "id" (axv:make-ax-str did))))
+                                       enriched)))))
+             (let* ((stale-contract-p
+                      (and (axv:ax-str-p ev-cdig) exp-cdig
+                           (string/= (axv:ax-str-val ev-cdig) exp-cdig)))
+                    (stale-blobs-p
+                      (and blob-digests (axv:ax-map-p blob-digests) (plusp (axv:ax-count blob-digests))
+                           (or (null ev-blobs) (axv:ax-nil-p ev-blobs)
+                               (not (axv:ax-equal ev-blobs blob-digests)))))
+                    (decls-vec (axv:seq->ax-vec decl-results))
+                    (sdigs (collect-suite-script-digests decls-vec))
+                    (agg (axsmt:aggregate-verdicts decl-results))
+                    (eff-verdict (if (and (or stale-contract-p stale-blobs-p)
+                                          (not (axv:kw-is agg nil "deny"))
+                                          (not (axv:kw-is agg nil "operational")))
+                                     (axv:kw "defer")
+                                     agg))
+                    (truth (cond
+                             ((axv:kw-is eff-verdict nil "allow") (axv:kw "satisfied"))
+                             ((axv:kw-is eff-verdict nil "deny") (axv:kw "violated"))
+                             ((axv:kw-is eff-verdict nil "operational") (axv:kw "operational"))
+                             (t (axv:kw "unknown"))))
+                    (reason (cond
+                              ((axv:kw-is eff-verdict nil "allow") (axv:kw "evidence-verified"))
+                              ((axv:kw-is eff-verdict nil "deny")
+                               (or (extract-first-reason decls-vec "deny") (axv:kw "evidence-deny")))
+                              ((axv:kw-is eff-verdict nil "operational")
+                               (or (extract-first-reason decls-vec "operational") (axv:kw "evidence-operational")))
+                              ((or stale-contract-p stale-blobs-p) (axv:kw "stale-evidence"))
+                              (t (or (extract-first-reason decls-vec "defer") (axv:kw "stale-evidence")))))
+                    (out (axv:ax-map-of
+                          "obligation/id" (axv:make-ax-str ob-id)
+                          "obligation/kind" ob-kind
+                          "obligation/truth" truth
+                          "obligation/reason" reason
+                          "obligation/script-digests" sdigs
+                          "obligation/report" (axv:ax-map-of
+                                               "mode" (axv:kw "offline-proof-evidence")
+                                               "verdict" eff-verdict
+                                               "reason" reason
+                                               "z3-version" (if eff-ver (axv:make-ax-str eff-ver) axv:+nil+)
+                                               "declarations" decls-vec))))
+               (when (axv:kw-is eff-verdict nil "deny")
+                 (let ((ctrs (loop for d in decl-results
+                                   when (axv:kw-is (axv:ax-map-get-kw d "verdict") nil "deny")
+                                     collect (axv:ax-map-of
+                                              "declaration" (axv:ax-map-get-kw d "id")
+                                              "reason" (axv:ax-map-get-kw d "reason")
+                                              "model" (axv:ax-map-get-kw d "model")))))
+                   (setf out (axv:ax-map-assoc-kw out "obligation/counterexamples" (axv:seq->ax-vec ctrs)))))
+               out))))))))
+
+(defun eval-single-obligation (ob kb inv-by-id evidence-by-ob rows-by-kind harness
+                               &key solve-fn z3-version blob-digests)
   (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
          (ob-kind (axv:ax-map-get-kw ob "kind"))
          (ks (axv:kw-full-name ob-kind))
@@ -534,6 +845,13 @@
                                       (axv:kw "missing-domain-observations")
                                       (axv:kw "invariant-violated")))
           "obligation/proof" (axv:ax-map-get-kw res "invariant/proof"))))
+      ((string= ks "relation-table")
+       (evaluate-relation-obligation ob rows-by-kind))
+      ((string= ks "formal-proof")
+       (evaluate-formal-proof-obligation ob (gethash ob-id evidence-by-ob) harness
+                                         :solve-fn solve-fn
+                                         :z3-version z3-version
+                                         :blob-digests blob-digests))
       (t
        (let ((missing-ob-obs
                (loop for r in req-extra
@@ -577,7 +895,7 @@
            (values (axv:kw "violated") (axv:kw "out-of-scope-change")))
           (t (values (axv:kw "satisfied") (axv:kw "scope-confined")))))))
 
-(defun run-harness-analysis (raw-harness)
+(defun run-harness-analysis (raw-harness &key solve-fn z3-version blob-digests)
   (let* ((harness (validate-harness! raw-harness))
          (req-obs (mapcar #'kw-name-str (coll-items (axv:ax-map-get-kw harness "required-observations"))))
          (rules (coll-items (axv:ax-map-get-kw harness "rules")))
@@ -591,7 +909,7 @@
       (setf (gethash (kw-name-str (axv:ax-map-get-kw inv "id")) inv-by-id) inv))
     (dolist (sp specs)
       (setf (gethash (axv:ax-str-val (axv:ax-map-get-kw sp "id")) spec-by-id) sp))
-    (multiple-value-bind (base-facts present-obs incomplete-obs quarantined evidence-by-ob)
+    (multiple-value-bind (base-facts present-obs incomplete-obs quarantined evidence-by-ob rows-by-kind)
         (collect-replay-state harness)
       (let* ((missing-obs
                (loop for r in req-obs
@@ -603,7 +921,11 @@
                                     :present-obs present-obs
                                     :incomplete-obs incomplete-obs))
              (ob-results
-               (mapcar (lambda (ob) (eval-single-obligation ob kb inv-by-id evidence-by-ob harness))
+               (mapcar (lambda (ob)
+                         (eval-single-obligation ob kb inv-by-id evidence-by-ob rows-by-kind harness
+                                                 :solve-fn solve-fn
+                                                 :z3-version z3-version
+                                                 :blob-digests blob-digests))
                        obs))
              (ob-by-id (make-hash-table :test #'equal)))
         (dolist (r ob-results)
@@ -636,6 +958,11 @@
                                                                    nil "violated"))
                                                       tk-obs))
                                             (axv:kw "deny"))
+                                           ((some (lambda (r)
+                                                    (axv:kw-is (axv:ax-map-get-kw r "obligation/truth")
+                                                               nil "operational"))
+                                                  tk-obs)
+                                            (axv:kw "operational"))
                                            ((or (not sp-ok)
                                                 (axv:kw-is sc-tr nil "unknown")
                                                 (some (lambda (r)
@@ -647,9 +974,12 @@
                          tasks)))
           (values harness kb ob-results inv-results task-evals missing-obs quarantined spec-by-id))))))
 
-(defun evaluate-harness (raw-harness)
+(defun evaluate-harness (raw-harness &key solve-fn z3-version blob-digests)
   (multiple-value-bind (harness kb ob-results inv-results task-evals missing-obs quarantined spec-by-id)
-      (run-harness-analysis raw-harness)
+      (run-harness-analysis raw-harness
+                            :solve-fn solve-fn
+                            :z3-version z3-version
+                            :blob-digests blob-digests)
     (declare (ignore kb spec-by-id))
     (let* ((sel-task (axv:ax-map-get-kw harness "task"))
            (active-tasks (if (axv:ax-str-p sel-task)
@@ -660,6 +990,8 @@
                              task-evals))
            (any-ob-violated (some (lambda (r) (axv:kw-is (axv:ax-map-get-kw r "obligation/truth") nil "violated"))
                                   ob-results))
+           (any-ob-operational (some (lambda (r) (axv:kw-is (axv:ax-map-get-kw r "obligation/truth") nil "operational"))
+                                     ob-results))
            (any-ob-unknown (some (lambda (r) (axv:kw-is (axv:ax-map-get-kw r "obligation/truth") nil "unknown"))
                                  ob-results))
            (any-inv-deny (some (lambda (ir)
@@ -673,10 +1005,13 @@
                                 inv-results))
            (any-task-deny (some (lambda (te) (axv:kw-is (axv:ax-map-get-kw te "result") nil "deny"))
                                 active-tasks))
+           (any-task-operational (some (lambda (te) (axv:kw-is (axv:ax-map-get-kw te "result") nil "operational"))
+                                       active-tasks))
            (any-task-defer (some (lambda (te) (axv:kw-is (axv:ax-map-get-kw te "result") nil "defer"))
                                  active-tasks))
            (verdict (cond
                       ((or any-ob-violated any-inv-deny any-task-deny) (axv:kw "deny"))
+                      ((or any-ob-operational any-task-operational) (axv:kw "operational"))
                       ((or any-ob-unknown any-inv-defer any-task-defer (not (null missing-obs)))
                        (axv:kw "defer"))
                       (t (axv:kw "allow"))))
@@ -686,6 +1021,11 @@
                      collect (axv:ax-map-of
                               "source" (axv:ax-map-get-kw ir "invariant/id")
                               "proof" (axv:ax-map-get-kw ir "invariant/proof"))))
+           (script-digests-pairs
+             (loop for r in ob-results
+                   for sd = (axv:ax-map-get-kw r "obligation/script-digests")
+                   when (and sd (axv:ax-map-p sd) (plusp (axv:ax-count sd)))
+                     collect (cons (axv:ax-map-get-kw r "obligation/id") sd)))
            (basis (axv:ax-map-of
                    "schema/version" (axv:make-ax-int +schema-version-2+)
                    "project/id" (axv:ax-map-get-kw harness "project/id")
@@ -701,10 +1041,19 @@
                    "missing-observations" (axv:seq->ax-vec missing-obs)
                    "quarantined-claims" (axv:seq->ax-vec quarantined)
                    "limitations" +report-limitations+)))
+      (when (and blob-digests (axv:ax-map-p blob-digests) (plusp (axv:ax-count blob-digests)))
+        (setf basis (axv:ax-map-assoc-kw basis "blob-digests" blob-digests)))
+      (when z3-version
+        (setf basis (axv:ax-map-assoc-kw basis "z3-version" (axv:make-ax-str (normalize-opt-z3-ver-str z3-version)))))
+      (when script-digests-pairs
+        (setf basis (axv:ax-map-assoc-kw basis "script-digests" (axv:pairs->ax-map script-digests-pairs))))
       (axv:ax-map-assoc-kw basis "decision/id" (axv:make-ax-str (axc:digest basis))))))
 
-(defun status-harness (raw-harness)
-  (let* ((dec (evaluate-harness raw-harness)))
+(defun status-harness (raw-harness &key solve-fn z3-version blob-digests)
+  (let* ((dec (evaluate-harness raw-harness
+                                :solve-fn solve-fn
+                                :z3-version z3-version
+                                :blob-digests blob-digests)))
     (axv:ax-map-of
      "report" (axv:kw "status")
      "schema/version" (axv:make-ax-int +schema-version-2+)
@@ -718,9 +1067,12 @@
      "missing-observations" (axv:ax-map-get-kw dec "missing-observations")
      "limitations" +report-limitations+)))
 
-(defun next-harness (raw-harness)
+(defun next-harness (raw-harness &key solve-fn z3-version blob-digests)
   (multiple-value-bind (harness kb ob-results inv-results task-evals missing-obs quarantined spec-by-id)
-      (run-harness-analysis raw-harness)
+      (run-harness-analysis raw-harness
+                            :solve-fn solve-fn
+                            :z3-version z3-version
+                            :blob-digests blob-digests)
     (declare (ignore kb ob-results inv-results quarantined spec-by-id))
     (let ((eval-by-id (make-hash-table :test #'equal))
           (eligible nil)
@@ -753,8 +1105,11 @@
        "waiting" (axv:seq->ax-vec (nreverse waiting))
        "limitations" +report-limitations+))))
 
-(defun explain-harness (raw-harness &optional expected-decision-id)
-  (let* ((dec (evaluate-harness raw-harness))
+(defun explain-harness (raw-harness &optional expected-decision-id &key solve-fn z3-version blob-digests)
+  (let* ((dec (evaluate-harness raw-harness
+                                :solve-fn solve-fn
+                                :z3-version z3-version
+                                :blob-digests blob-digests))
          (actual (axv:ax-str-val (axv:ax-map-get-kw dec "decision/id"))))
     (if (and expected-decision-id
              (not (axv:ax-nil-p expected-decision-id))
@@ -1030,6 +1385,23 @@
                 "optional" (axv:seq->ax-vec (mapcar #'axv:kw opt)))))
            axv:*schema-catalog*)))
 
+(defun logic-builtins-catalog ()
+  '(("is" "[:is ?out expr]" "Evaluate grounded int64 arithmetic (+, -, *, quot, rem, abs, min, max) or count expr and unify with ?out (?out bound only after :is; arithmetic error signals :invalid).")
+    ("subset?" "[:subset? a b]" "True iff ground set a is a subset of ground set b (:unknown if ungrounded).")
+    ("majority" "[:majority voters acked]" "True iff 2 * |voters ∩ acked| > |voters| over ground sets using exact integer arithmetic.")))
+
+(defun cli-commands-catalog ()
+  '(("validate" "axiom validate --input PATH" "Validate v1 scenario or v2 meta-harness.")
+    ("evaluate" "axiom evaluate --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Evaluate v1 scenario or v2 meta-harness (including :relation-table and :formal-proof obligations).")
+    ("status" "axiom status --input PATH" "Summarize current decision status.")
+    ("next" "axiom next --input PATH" "List eligible and waiting tasks from the task DAG.")
+    ("explain" "axiom explain --input PATH [--decision DECISION_ID]" "Explain a decision and verify its decision/id digest.")
+    ("query" "axiom query --input MODULE.axl --goal EXPR" "Query derived K3 Horn-clause proof trees.")
+    ("prove" "axiom prove --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Compile and evaluate a formal proof, witness, or mutant suite through bounded Z3.")
+    ("check-relation" "axiom check-relation --model PATH --rows PATH" "Check finite Cartesian relation-table completeness and row invariants.")
+    ("agent-gate" "axiom agent-gate --input PATH [--protocol generic|claude-stop-hook] [--max-items N] [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Project a deterministic fail-closed coding-agent stop gate.")
+    ("lang-spec" "axiom lang-spec" "Emit the machine-readable Axiom language and CLI specification.")))
+
 (defun lang-spec-value ()
   (axv:ax-map-of
    "language" (axv:make-ax-str "axiom-axl")
@@ -1042,13 +1414,23 @@
              "max-steps" (axv:make-ax-int axl:+max-steps+)
              "max-macro-depth" (axv:make-ax-int axl:+max-macro-depth+)
              "max-call-depth" (axv:make-ax-int axl:+max-call-depth+)
-             "max-eval-depth" (axv:make-ax-int axl:+max-eval-depth+))
+             "max-eval-depth" (axv:make-ax-int axl:+max-eval-depth+)
+             "max-relation-cases" (axv:make-ax-int axrel:+max-cases+)
+             "max-smt-ast-nodes" (axv:make-ax-int axsmt:+max-ast-nodes+)
+             "max-smt-bigint-digits" (axv:make-ax-int axsmt:+max-bigint-digits+)
+             "max-smt-pow2-exp" (axv:make-ax-int axsmt:+max-pow2-exp+)
+             "max-smt-script-bytes" (axv:make-ax-int axsmt:+max-script-bytes+)
+             "max-smt-bitvec-width" (axv:make-ax-int axsmt:+max-bitvec-width+)
+             "max-json-depth" (axv:make-ax-int 64)
+             "max-blob-bytes" (axv:make-ax-int 4194304))
    "special-forms" (catalog-entries->ax-vec (axl:special-forms-catalog) "name" "doc" "signature")
    "builtins" (catalog-entries->ax-vec (axl:builtins-catalog) "name" "doc" "signature")
+   "logic-builtins" (catalog-entries->ax-vec (logic-builtins-catalog) "name" "doc" "signature")
    "dsl-macros" (catalog-entries->ax-vec (axl:dsl-macros-catalog) "name" "doc" "signature")
    "obligation-kinds" (catalog-entries->ax-vec (obligation-kinds-catalog) "kind" "doc")
    "truth-values" (catalog-entries->ax-vec (truth-values-catalog) "truth" "doc")
    "scaffold-templates" (catalog-entries->ax-vec (scaffold-templates-catalog) "template" "doc")
+   "cli-commands" (catalog-entries->ax-vec (cli-commands-catalog) "name" "doc" "signature")
    "schemas" (schemas->ax-vec)))
 
 ;;; ------------------------------------------------------------------
@@ -1091,6 +1473,7 @@
   (cond
     ((axv:kw-is verdict-kw nil "allow") 0)
     ((axv:kw-is verdict-kw nil "deny") 2)
+    ((axv:kw-is verdict-kw nil "operational") 5)
     (t 3)))
 
 (defun extract-eligible-next-tasks (next-rep max-items)
@@ -1125,7 +1508,8 @@
                     "Axiom gate ~A (exit ~D): ~D blocking obligation(s), ~D counterexample(s), ~D missing observation(s); run `axiom query` to inspect derivation proofs."
                     vstr exit-code n-blocking n-counterexamples n-missing)))))
 
-(defun project-agent-gate (scenario-or-harness &key (protocol :generic) (max-items 20) redact-pred)
+(defun project-agent-gate (scenario-or-harness &key (protocol :generic) (max-items 20) redact-pred
+                                                    solve-fn z3-version blob-digests)
   (unless (member protocol '(:generic :claude-stop-hook) :test #'eq)
     (axv:invalid! "Unsupported agent-gate protocol"
                   (axv:ax-map-of "protocol"
@@ -1138,8 +1522,14 @@
     (multiple-value-bind (verdict-kw decision-id all-blocking all-counterexamples
                           missing-obs-vec next-tasks-vec q-claim-count limitations)
         (if (is-v2-harness-p scenario-or-harness)
-            (let* ((dec (evaluate-harness scenario-or-harness))
-                   (nxt (next-harness scenario-or-harness))
+            (let* ((dec (evaluate-harness scenario-or-harness
+                                          :solve-fn solve-fn
+                                          :z3-version z3-version
+                                          :blob-digests blob-digests))
+                   (nxt (next-harness scenario-or-harness
+                                      :solve-fn solve-fn
+                                      :z3-version z3-version
+                                      :blob-digests blob-digests))
                    (verdict (axv:ax-map-get-kw dec "verdict"))
                    (dec-id (axv:ax-map-get-kw dec "decision/id"))
                    (obs-vec (axv:ax-map-get-kw dec "obligations"))

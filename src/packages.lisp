@@ -65,7 +65,7 @@
   (:use #:cl)
   (:export
    #:*embedded-prelude-axl*
-   #:+max-steps+ #:+max-macro-depth+ #:+max-call-depth+ #:+max-eval-depth+
+   #:+max-steps+ #:*max-step-budget* #:+max-macro-depth+ #:+max-call-depth+ #:+max-eval-depth+
    #:special-forms-catalog #:builtins-catalog #:dsl-macros-catalog
    #:eval-module-to-data #:expand-module #:eval-goal-form))
 
@@ -76,6 +76,26 @@
    #:k3-and #:k3-or #:k3-not #:k3-min #:k3-rank
    #:logic-var-p #:unify #:apply-subst #:ground-p
    #:validate-stratified! #:solve-rules #:evaluate-goal #:evaluate-invariant #:query-goal))
+
+(defpackage #:axiom.relation
+  (:nicknames #:axrel)
+  (:use #:cl)
+  (:export
+   #:+max-cases+
+   #:compile-model #:check-relation #:check))
+
+(defpackage #:axiom.smt
+  (:nicknames #:axsmt)
+  (:use #:cl)
+  (:export
+   #:+max-ast-nodes+ #:+max-bigint-digits+ #:+max-pow2-exp+
+   #:+max-script-bytes+ #:+max-bitvec-width+
+   #:validate-declaration! #:validate-suite!
+   #:emit-script #:emit-followup-script #:compile-declaration-queries
+   #:declaration-digest #:suite-digest
+   #:parse-solver-status #:parse-model #:parse-reason-unknown
+   #:classify-query-outcome #:aggregate-verdicts #:evaluate-suite
+   #:verify-proof-evidence))
 
 (defpackage #:axiom.harness
   (:nicknames #:axh)
@@ -262,6 +282,13 @@
   (:use #:cl)
   (:export
    #:credential-env-name-p #:scrub-env #:make-agent #:start-agent #:run-agent))
+
+(defpackage #:axiom.adapters.z3
+  (:nicknames #:axadz3)
+  (:use #:cl)
+  (:export
+   #:resolve-z3-binary #:probe-z3-version #:require-z3-version!
+   #:make-z3-solve-fn #:run-smt-script))
 
 (defpackage #:axiom.supervisor
   (:nicknames #:axsup)

@@ -86,7 +86,8 @@ agent_gate_out=$(mktemp /tmp/axiom-agent-gate-XXXXXX.json)
 stop_hook_out=$(mktemp /tmp/axiom-stop-hook-XXXXXX.json)
 tpl_scaffold=$(mktemp /tmp/axiom-tpl-scaffold-XXXXXX.axl)
 lang_spec_out=$(mktemp /tmp/axiom-lang-spec-XXXXXX.json)
-trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out" "$cl_lowered" "$cl_scaffold" "$ingest_ledger" "$ingest_ledger-wal" "$ingest_ledger-shm" "$ingest_out" "$ingest_replay_out" "$agent_gate_out" "$stop_hook_out" "$tpl_scaffold" "$lang_spec_out"' EXIT
+spec0012_tmp=$(mktemp -d)
+trap 'rm -rf "$ledger_db" "$ledger_db-wal" "$ledger_db-shm" "$bundle_file" "$tampered_bundle" "$replay_out" "$ledger_tmp" "$git_repo" "$artifact_file" "$obs_ledger" "$obs_ledger-wal" "$obs_ledger-shm" "$obs_seed_log" "$obs_replay_out" "$obs_a" "$obs_b" "$plain_dir" "$gh_obs" "$gh_obs_fail" "$gh_check" "$gh_ledger" "$gh_ledger-wal" "$gh_ledger-shm" "$gh_seed_log" "$gh_replay_out" "$gate_out" "$gate_ledger" "$gate_ledger-wal" "$gate_ledger-shm" "$gate_replay_out" "$gate_policy_out" "$cl_lowered" "$cl_scaffold" "$ingest_ledger" "$ingest_ledger-wal" "$ingest_ledger-shm" "$ingest_out" "$ingest_replay_out" "$agent_gate_out" "$stop_hook_out" "$tpl_scaffold" "$lang_spec_out" "$spec0012_tmp"' EXIT
 
 ./scripts/sbcl --script scripts/check-ledger-helper.lisp seed-0002 "$ledger_db"
 ./scripts/axiom replay --ledger "$ledger_db" > "$replay_out"
@@ -573,3 +574,219 @@ if command -v python3 >/dev/null 2>&1; then
 else
   printf '0011 gate skipped: python3 unavailable\n'
 fi
+
+# Spec 0012 gates: formal-meta-capabilities models, event-only M1/M2/M3/M5 probes,
+# axiom check-relation, and live Z3 axiom prove (when AXIOM_Z3_BIN or z3 on PATH).
+printf 'running the 0012 formal proofs, grounded logic, and relation-table gates\n'
+for pair in \
+  01-bootstrap-defer.axl:3 \
+  02-adversarial-counterexamples-deny.axl:2 \
+  03-verified-target-allow.axl:0; do
+  name=${pair%:*}
+  expected=${pair#*:}
+  actual=0
+  ./scripts/axiom evaluate --input "examples/formal-meta-capabilities/$name" >/dev/null || actual=$?
+  if test "$actual" -ne "$expected"; then
+    printf '0012 %s: expected exit %s, got %s\n' "$name" "$expected" "$actual" >&2
+    exit 1
+  fi
+  printf '0012 evaluate %s: exit %s (expected)\n' "$name" "$actual"
+done
+./scripts/axiom next --input examples/formal-meta-capabilities/01-bootstrap-defer.axl --format json > "$spec0012_tmp/next.json"
+./scripts/axiom agent-gate --input examples/formal-meta-capabilities/03-verified-target-allow.axl --protocol claude-stop-hook --format json > "$spec0012_tmp/gate.json"
+grep -Eq '"decision"[[:space:]]*:[[:space:]]*"approve"' "$spec0012_tmp/gate.json" \
+  || { printf '0012 agent-gate allow: expected "approve"\n' >&2; exit 1; }
+grep -Fq 'T1-logic-grounded-builtins' "$spec0012_tmp/next.json" \
+  || { printf '0012 next: expected T1-logic-grounded-builtins\n' >&2; exit 1; }
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$spec0012_tmp" <<'PY'
+import json, pathlib, subprocess, sys
+
+tmp = pathlib.Path(sys.argv[1])
+nxt = json.loads((tmp / "next.json").read_text())
+elig = [e["task"] for e in nxt["eligible"]]
+assert elig == ["T1-logic-grounded-builtins"], f"unexpected eligible tasks: {elig}"
+
+base_text = pathlib.Path("examples/formal-meta-capabilities/03-verified-target-allow.axl").read_text()
+marker = '(defspec0012-harness "spec-0012-verified-allow"'
+idx = base_text.index(marker)
+head, tail = base_text[:idx], base_text[idx:]
+
+def run_probe(name, new_tail, expected_rc):
+    assert new_tail != tail, f"probe {name} did not mutate event section"
+    p = tmp / f"probe-{name}.axl"
+    p.write_text(head + new_tail)
+    proc = subprocess.run(
+        ["./scripts/axiom", "evaluate", "--input", str(p), "--format", "json"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == expected_rc, (
+        f"probe {name}: expected exit {expected_rc}, got {proc.returncode}: {proc.stdout} {proc.stderr}"
+    )
+
+def rep_once(old, new):
+    assert old in tail, f"missing event literal: {old}"
+    return tail.replace(old, new, 1)
+
+m1_cases = [
+    ("m1-proof-sat-sat", '[:proof-check "synth-proof-ok" :sat :unsat :admitted]', '[:proof-check "synth-proof-ok" :sat :sat :admitted]'),
+    ("m1-proof-unk-unk", '[:proof-check "synth-proof-ok" :sat :unsat :admitted]', '[:proof-check "synth-proof-ok" :unknown :unknown :admitted]'),
+    ("m1-solver-mismatch", '[:solver-run "synth-query-ok" :pinned :unsat :unsat :admitted]', '[:solver-run "synth-query-ok" :pinned :unsat :sat :admitted]'),
+    ("m1-solver-malformed", '[:solver-run "synth-query-ok" :pinned :unsat :unsat :admitted]', '[:solver-run "synth-query-ok" :pinned :unsat :malformed-output :admitted]'),
+    ("m1-solver-unpinned", '[:solver-run "synth-query-ok" :pinned :unsat :unsat :admitted]', '[:solver-run "synth-query-ok" :unpinned :unsat :unsat :admitted]'),
+    ("m1-solver-unk-unk", '[:solver-run "synth-query-ok" :pinned :unsat :unsat :admitted]', '[:solver-run "synth-query-ok" :pinned :unknown :unknown :admitted]'),
+    ("m1-mutant-survived", '[:mutant-check "synth-mutant-ok" :sat :sat :control-ok]', '[:mutant-check "synth-mutant-ok" :unsat :sat :control-ok]'),
+    ("m1-arith-underflow", '[:arith-eval "synth-arith-ok" :bounded-int64 :satisfied]', '[:arith-eval "synth-arith-ok" :int64-underflow :satisfied]'),
+    ("m1-rel-overcount", '[:relation-eval "synth-grid-ok" 6 6 :distinct 0 :allow]', '[:relation-eval "synth-grid-ok" 7 6 :distinct 0 :allow]'),
+    ("m1-rel-out-of-dom", '[:relation-eval "synth-grid-ok" 6 6 :distinct 0 :allow]', '[:relation-eval "synth-grid-ok" 6 6 :out-of-domain 0 :allow]'),
+    ("m1-rel-violations", '[:relation-eval "synth-grid-ok" 6 6 :distinct 0 :allow]', '[:relation-eval "synth-grid-ok" 6 6 :distinct 1 :allow]'),
+]
+for name, old, new in m1_cases:
+    run_probe(name, rep_once(old, new), 2)
+
+m2_drops = [
+    ("m2-drop-proof", '[:proof-check "synth-proof-ok" :sat :unsat :admitted]'),
+    ("m2-drop-solver", '[:solver-run "synth-query-ok" :pinned :unsat :unsat :admitted]'),
+    ("m2-drop-mutant", '[:mutant-check "synth-mutant-ok" :sat :sat :control-ok]'),
+    ("m2-drop-arith", '[:arith-eval "synth-arith-ok" :bounded-int64 :satisfied]'),
+    ("m2-drop-relation", '[:relation-eval "synth-grid-ok" 6 6 :distinct 0 :allow]'),
+    ("m2-drop-purity", '[:purity-scan "src/smt.lisp" :clean]'),
+]
+for name, old in m2_drops:
+    run_probe(name, rep_once(old, ""), 2)
+
+# Empty :core/purity-scan facts []
+purity_block_start = tail.index(':kind :core/purity-scan')
+facts_start = tail.index(':facts [', purity_block_start)
+facts_end = tail.index(']}}', facts_start)
+run_probe("m2-empty-purity", tail[:facts_start] + ':facts []' + tail[facts_end + 1:], 2)
+
+for mod in ["src/logic.lisp", "src/relation.lisp", "src/smt.lisp", "src/axl.lisp", "src/harness.lisp"]:
+    t = rep_once(f'[:core-module "{mod}"]', "")
+    t = t.replace(f'[:purity-scan "{mod}" :clean]', "", 1)
+    run_probe("m2-omit-" + mod.replace("/", "-"), t, 2)
+
+# M3 rule-head spoofing probes must fail with exit 4 (:invalid)
+for run_id in ["run-1", "run-2"]:
+    run_probe(
+        f"m3-spoof-{run_id}",
+        rep_once('[:core/purity-scan "run-1"]',
+                 f'[:core/purity-scan "run-1"] [:spec0012-meta-verified "{run_id}"]'),
+        4,
+    )
+
+# M5 undeclared orphan check facts must fail with exit 2 (:deny)
+m5_orphans = [
+    ("m5-orphan-proof", '[:proof-check "synth-orphan-proof" :sat :sat :admitted]'),
+    ("m5-orphan-solver", '[:solver-run "synth-orphan-query" :unpinned :unknown :sat :admitted]'),
+    ("m5-orphan-mutant", '[:mutant-check "synth-orphan-mutant" :unsat :sat :control-ok]'),
+    ("m5-orphan-arith", '[:arith-eval "synth-orphan-arith" :div-by-zero :satisfied]'),
+    ("m5-orphan-relation", '[:relation-eval "synth-orphan-relation" 1 6 :duplicate-tuple 3 :allow]'),
+    ("m5-orphan-purity", '[:purity-scan "src/cli.lisp" :subprocess-primitive]'),
+]
+for name, fact in m5_orphans:
+    run_probe(name, rep_once('[:core/purity-scan "run-1"]', f'[:core/purity-scan "run-1"] {fact}'), 2)
+
+print(f"0012 mutation probes: {len(m1_cases) + len(m2_drops) + 1 + 5 + 2 + len(m5_orphans)}/31 passed (event-only)")
+PY
+fi
+
+# axiom check-relation synthetic gates (allow=0, defer=3, deny=2, invalid=4)
+cat > "$spec0012_tmp/rel.axl" <<'AXL'
+(defrelation "synth-rel-cli"
+  :domains {:mode [:a :b] :slot [1 2]}
+  :observations {:quorum :bool :voters :ids :acked :ids}
+  :invariants [{:id "inv-q"
+                :assert [:implies :quorum [:majority :voters :acked]]}])
+AXL
+cat > "$spec0012_tmp/rows-allow.edn" <<'EDN'
+[{:mode :a :slot 1 :quorum true  :voters #{1 2 3} :acked #{1 2}}
+ {:mode :a :slot 2 :quorum false :voters #{1 2 3} :acked #{1}}
+ {:mode :b :slot 1 :quorum true  :voters #{1 2 3} :acked #{1 2 3}}
+ {:mode :b :slot 2 :quorum false :voters #{1 2 3} :acked #{}}]
+EDN
+cat > "$spec0012_tmp/rows-defer.edn" <<'EDN'
+[{:mode :a :slot 1 :quorum true :voters #{1 2 3} :acked #{1 2}}]
+EDN
+cat > "$spec0012_tmp/rows-deny.edn" <<'EDN'
+[{:mode :a :slot 1 :quorum true :voters #{1 2 3} :acked #{1}}]
+EDN
+cat > "$spec0012_tmp/rows-invalid.edn" <<'EDN'
+[{:mode :a :slot 1 :quorum true :voters #{1 2 3} :acked #{1 2}}
+ {:mode :a :slot 1 :quorum false :voters #{1 2 3} :acked #{1}}]
+EDN
+for pair in allow:0 defer:3 deny:2 invalid:4; do
+  name=${pair%:*}
+  expected=${pair#*:}
+  actual=0
+  ./scripts/axiom check-relation --model "$spec0012_tmp/rel.axl" --rows "$spec0012_tmp/rows-$name.edn" >/dev/null || actual=$?
+  test "$actual" -eq "$expected" \
+    || { printf '0012 check-relation %s: expected exit %s, got %s\n' "$name" "$expected" "$actual" >&2; exit 1; }
+  printf '0012 check-relation %s: exit %s (expected)\n' "$name" "$actual"
+done
+
+# Live Z3 axiom prove gates (optional; uses AXIOM_Z3_BIN or z3 on PATH)
+z3_bin="${AXIOM_Z3_BIN:-$(command -v z3 || true)}"
+if [ -n "$z3_bin" ] && [ -x "$z3_bin" ]; then
+  z3_ver=$("$z3_bin" --version | awk '{print $3}')
+  cat > "$spec0012_tmp/suite-allow.axl" <<'AXL'
+(defformal-suite "synth-live-allow"
+  :timeout-ms 10000
+  :declarations
+  [(defproof "synth-sum-nonneg"
+     :sorts {:x :int :y :int}
+     :premise [:and [:>= :x 0] [:>= :y 0]]
+     :conclusion [:>= [:+ :x :y] 0])
+   (defwitness "synth-reach-3"
+     :sorts {:x :int}
+     :premise [:>= :x 0]
+     :conclusion [:= :x 3])
+   (defmutant "synth-broken-bound"
+     :sorts {:x :int}
+     :premise [:>= :x 0]
+     :conclusion [:> :x 5])])
+AXL
+  cat > "$spec0012_tmp/suite-deny.axl" <<'AXL'
+(defformal-suite "synth-live-deny"
+  :timeout-ms 10000
+  :declarations
+  [(defproof "synth-bad-claim"
+     :sorts {:x :int}
+     :premise [:>= :x 0]
+     :conclusion [:> :x 5])
+   (defmutant "synth-surviving-mutant"
+     :sorts {:x :int}
+     :premise [:>= :x 0]
+     :conclusion [:>= :x 0])])
+AXL
+  printf '{"limit":10}\n' > "$spec0012_tmp/blob.json"
+  blob_sha="sha256:$(sha256sum "$spec0012_tmp/blob.json" | cut -d' ' -f1)"
+  cat > "$spec0012_tmp/suite-blob.axl" <<'AXL'
+(let [b (get *inputs* "spec")
+      doc (json-parse (get b :text))
+      lim (get doc "limit")
+      _ (sha256-text (get b :text))]
+  (defproof "synth-blob-bound"
+    :sorts {:x :int}
+    :premise [:and [:>= :x 0] [:<= :x lim]]
+    :conclusion [:<= :x lim]))
+AXL
+  ./scripts/axiom prove --input "$spec0012_tmp/suite-allow.axl" --z3 "$z3_bin" --require-z3-version "$z3_ver" > "$spec0012_tmp/prove-allow.edn"
+  grep -q ':verdict :allow' "$spec0012_tmp/prove-allow.edn" \
+    || { printf '0012 prove allow: expected :verdict :allow\n' >&2; exit 1; }
+  actual=0
+  ./scripts/axiom prove --input "$spec0012_tmp/suite-deny.axl" --z3 "$z3_bin" --require-z3-version "$z3_ver" >/dev/null || actual=$?
+  test "$actual" -eq 2 \
+    || { printf '0012 prove deny: expected exit 2, got %s\n' "$actual" >&2; exit 1; }
+  actual=0
+  ./scripts/axiom prove --input "$spec0012_tmp/suite-allow.axl" --z3 "$z3_bin" --require-z3-version 0.0.0 >/dev/null 2>&1 || actual=$?
+  test "$actual" -eq 5 \
+    || { printf '0012 prove version mismatch: expected exit 5, got %s\n' "$actual" >&2; exit 1; }
+  ./scripts/axiom prove --input "$spec0012_tmp/suite-blob.axl" --blob "spec=$spec0012_tmp/blob.json" --z3 "$z3_bin" --require-z3-version "$z3_ver" > "$spec0012_tmp/prove-blob.edn"
+  grep -Fq "$blob_sha" "$spec0012_tmp/prove-blob.edn" \
+    || { printf '0012 prove blob: expected blob sha256 in report\n' >&2; exit 1; }
+  printf '0012 live Z3 (%s): allow=0, deny=2, version-mismatch=5, blob+json-parse+sha256-text=0\n' "$z3_ver"
+else
+  printf '0012 live Z3 prove gate skipped: z3 binary not configured (set AXIOM_Z3_BIN or install z3 on PATH)\n'
+fi
+printf '0012 gates: all formal proofs, grounded logic, and relation-table checks green\n'

@@ -7,6 +7,9 @@
 (defparameter *embedded-prelude-axl* nil)
 
 (defconstant +max-steps+ 100000)
+(defparameter *max-step-budget* +max-steps+)
+(defconstant +max-json-bytes+ 4194304)
+(defconstant +max-json-depth+ 64)
 (defconstant +max-macro-depth+ 64)
 (defconstant +max-call-depth+ 64)
 (defconstant +max-eval-depth+ 512)
@@ -30,14 +33,19 @@
 
 (defun dsl-macros-catalog ()
   '(("defspec" "(defspec id revision state & opts)" "Declare a specification revision artifact.")
-    ("defobligation" "(defobligation id kind & opts)" "Declare a typed verification obligation (:test-suite, :simulation, :property, :fault-matrix, :trace-invariant, :horn-goal, :model-check).")
+    ("defobligation" "(defobligation id kind & opts)" "Declare a typed verification obligation (:test-suite, :simulation, :property, :fault-matrix, :trace-invariant, :horn-goal, :model-check, :relation-table, :formal-proof).")
     ("deffault-matrix" "(deffault-matrix prefix & {:keys [faults topologies durations suite profile]})" "Generate Cartesian fault-injection obligations deterministically.")
     ("deftask" "(deftask id & opts)" "Declare a dependency-linked deliverable task with scope prefixes and obligations.")
     ("defrule" "(defrule name head :- body...)" "Declare a stratified Horn clause rule rewriting ?var logic variables to :?var keywords.")
     ("definvariant" "(definvariant name expr)" "Declare a safety/liveness invariant over system traces with quantified checks.")
     ("defgate" "(defgate id & opts)" "Declare a named policy gate.")
     ("defharness" "(defharness project-id & opts)" "Assemble a complete Schema v2 meta-harness artifact.")
-    ("lower-v1-scenario" "(lower-v1-scenario & opts)" "Macro lowering pure declarative harness definitions to Canonical v1 scenario EDN.")))
+    ("lower-v1-scenario" "(lower-v1-scenario & opts)" "Macro lowering pure declarative harness definitions to Canonical v1 scenario EDN.")
+    ("defrelation" "(defrelation id & opts)" "Declare a Canonical v1 finite Cartesian relation-table model.")
+    ("defproof" "(defproof id & opts)" "Declare a Canonical v1 symbolic proof obligation (premise sat, negated conclusion unsat).")
+    ("defwitness" "(defwitness id & opts)" "Declare a Canonical v1 symbolic reachability witness (premise and conclusion sat).")
+    ("defmutant" "(defmutant id & opts)" "Declare a Canonical v1 adversarial mutant control (premise sat, negated conclusion sat).")
+    ("defformal-suite" "(defformal-suite id & opts)" "Declare a Canonical v1 suite of symbolic proof, witness, and mutant declarations.")))
 
 (defun builtins-catalog ()
   '(("+" "(+ x ...)" "Sum integer arguments.")
@@ -109,6 +117,8 @@
     ("symbol" "(symbol s) or (symbol ns name)" "Construct symbol.")
     ("gensym" "(gensym prefix?)" "Deterministic hygienic symbol within the module.")
     ("canonical-digest" "(canonical-digest x)" "SHA-256 Canonical v1 digest of strict data x.")
+    ("json-parse" "(json-parse s)" "Parse UTF-8 JSON text into Axiom data (4 MiB byte cap, nesting depth cap 64).")
+    ("sha256-text" "(sha256-text s)" "SHA-256 digest (\"sha256:<hex>\") over UTF-8 bytes of string s.")
     ("error" "(error msg details?)" "Abort evaluation with explicit :invalid diagnostic.")))
 
 ;;; ------------------------------------------------------------------
@@ -128,14 +138,16 @@
 
 (defstruct axl-vm
   (steps 0 :type integer)
+  (max-steps +max-steps+ :type integer :read-only t)
   (eval-depth 0 :type integer)
   (call-depth 0 :type integer)
   (gensym-counter 0 :type integer)
   (globals (make-hash-table :test #'equal) :read-only t))
 
 (defun step! (vm)
-  (when (>= (axl-vm-steps vm) +max-steps+)
-    (axv:invalid! "AXL evaluation step budget exceeded" nil))
+  (when (>= (axl-vm-steps vm) (axl-vm-max-steps vm))
+    (axv:invalid! "AXL evaluation step budget exceeded"
+                  (axv:ax-map-of "max-steps" (axv:make-ax-int (axl-vm-max-steps vm)))))
   (incf (axl-vm-steps vm)))
 
 (defun coll->seq-items (v)
@@ -542,8 +554,50 @@
     (axv:invalid! (format nil "~A expects integer argument" op) nil))
   (axv:ax-int-val v))
 
-(defun make-initial-vm ()
-  (let ((vm (make-axl-vm)))
+(defun check-json-limits! (text)
+  (let ((bytes (axc:utf8-encode text)))
+    (when (> (length bytes) +max-json-bytes+)
+      (axv:invalid! "JSON input exceeds 4 MiB byte cap"
+                    (axv:ax-map-of "limit" (axv:make-ax-int +max-json-bytes+)
+                                   "bytes" (axv:make-ax-int (length bytes))))))
+  (let ((depth 0)
+        (in-str nil)
+        (escaped nil)
+        (n (length text)))
+    (loop for i from 0 below n
+          for ch = (char text i)
+          do (cond
+               (in-str
+                (cond
+                  (escaped (setf escaped nil))
+                  ((char= ch #\\) (setf escaped t))
+                  ((char= ch #\") (setf in-str nil))))
+               ((char= ch #\") (setf in-str t))
+               ((or (char= ch #\{) (char= ch #\[))
+                (incf depth)
+                (when (> depth +max-json-depth+)
+                  (axv:invalid! "JSON nesting depth exceeds limit"
+                                (axv:ax-map-of "limit" (axv:make-ax-int +max-json-depth+)))))
+               ((or (char= ch #\}) (char= ch #\]))
+                (when (plusp depth) (decf depth))))))
+  t)
+
+(defun validate-max-steps! (val)
+  (unless (and (integerp val) (plusp val))
+    (axv:invalid! "max-steps must be a positive integer" nil))
+  val)
+
+(defun make-initial-vm (&key max-steps inputs)
+  (let* ((eff-max-steps (validate-max-steps! (if (null max-steps) *max-step-budget* max-steps)))
+         (eff-inputs (cond
+                       ((or (null inputs) (axv:ax-nil-p inputs))
+                        (axv:pairs->ax-map nil))
+                       ((axv:ax-map-p inputs)
+                        (axv:check-strict-data! inputs)
+                        inputs)
+                       (t (axv:invalid! "AXL :inputs must be a map or nil" nil))))
+         (vm (make-axl-vm :max-steps eff-max-steps)))
+    (setf (gethash "*inputs*" (axl-vm-globals vm)) eff-inputs)
     (flet ((reg (n f) (register-builtin vm n f)))
       (reg "+" (lambda (_ args) (declare (ignore _))
                  (axv:make-ax-int (reduce #'+ args :key (lambda (x) (int-of x "+")) :initial-value 0))))
@@ -871,6 +925,20 @@
                                   (axv:invalid! "canonical-digest expects 1 argument" nil))
                                 (axv:check-strict-data! (first a))
                                 (axv:make-ax-str (axc:digest (first a)))))
+      (reg "json-parse" (lambda (_ a) (declare (ignore _))
+                          (unless (and (= (length a) 1) (axv:ax-str-p (first a)))
+                            (axv:invalid! "json-parse expects 1 string argument" nil))
+                          (let ((txt (axv:ax-str-val (first a))))
+                            (check-json-limits! txt)
+                            (handler-case
+                                (axc:json-parse txt)
+                              (axv:axiom-error (e)
+                                (axv:invalid! (axv:axiom-error-message e)
+                                              (axv:axiom-error-details e)))))))
+      (reg "sha256-text" (lambda (_ a) (declare (ignore _))
+                           (unless (and (= (length a) 1) (axv:ax-str-p (first a)))
+                             (axv:invalid! "sha256-text expects 1 string argument" nil))
+                           (axv:make-ax-str (axc:sha256-bytes (axc:utf8-encode (axv:ax-str-val (first a)))))))
       (reg "error" (lambda (_ args) (declare (ignore _))
                      (let ((msg (if (and args (axv:ax-str-p (first args)))
                                     (axv:ax-str-val (first args))
@@ -885,8 +953,8 @@
       (eval-form vm nil form)))
   vm)
 
-(defun eval-module-to-data (axl-text)
-  (let ((vm (load-prelude! (make-initial-vm)))
+(defun eval-module-to-data (axl-text &key inputs max-steps)
+  (let ((vm (load-prelude! (make-initial-vm :inputs inputs :max-steps max-steps)))
         (forms (axr:read-axl-module axl-text))
         (result axv:+nil+))
     (dolist (form forms)
