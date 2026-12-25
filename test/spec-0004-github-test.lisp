@@ -243,10 +243,47 @@
                     (format nil "Forbidden pattern ~S in adapters/github.lisp" forbidden))))
   ;; Verify pure core modules never import socket/network/process/file primitives
   (dolist (core-mod '("value.lisp" "canonical.lisp" "reader.lisp" "kernel-v1.lisp"
-                      "axl.lisp" "logic.lisp" "harness.lisp" "ingest.lisp" "git.lisp" "runner.lisp"
+                      "axl.lisp" "logic.lisp" "relation.lisp" "smt.lisp" "harness.lisp"
+                      "ingest.lisp" "git.lisp" "runner.lisp"
                       "github.lisp" "policy.lisp" "capability.lisp" "gate.lisp"
                       "ledger.lisp" "execute.lisp"))
     (let ((src (strip-lisp-comments (read-file-utf8 (concatenate 'string (source-root-prefix) core-mod)))))
       (dolist (forbidden '("sb-ext:run-program" "sb-alien:" "sb-bsd-sockets" "sb-posix:" "(eval " "cl:eval"))
         (assert-false (search forbidden src :test #'char-equal)
-                      (format nil "Forbidden ~S in pure core ~A" forbidden core-mod))))))
+                      (format nil "Forbidden ~S in pure core ~A" forbidden core-mod)))))
+  ;; Spec 0012 stricter static purity checks for relation.lisp and smt.lisp
+  (dolist (strict-mod '("relation.lisp" "smt.lisp"))
+    (let ((src (strip-lisp-comments (read-file-utf8 (concatenate 'string (source-root-prefix) strict-mod)))))
+      (dolist (forbidden '("with-open-file" "(open " "probe-file" "delete-file"
+                           "(load " "uiop:" "sb-ext:" "intern"))
+        (assert-false (search forbidden src :test #'char-equal)
+                      (format nil "Forbidden ~S in strict pure core ~A" forbidden strict-mod)))
+      ;; Forbid read-from-string unless *read-eval* is lexically bound to nil in the file
+      (when (search "read-from-string" src :test #'char-equal)
+        (assert-true (search "(*read-eval* nil)" src :test #'char-equal)
+                     (format nil "Unguarded read-from-string in ~A" strict-mod)))))
+  ;; Verify axiom.relation and axiom.smt packages :use only #:cl (both in packages.lisp and live image)
+  (dolist (pkg-name '("AXIOM.RELATION" "AXIOM.SMT"))
+    (let ((pkg (find-package pkg-name)))
+      (assert-true pkg (format nil "Package ~A not defined" pkg-name))
+      (assert-equal '("COMMON-LISP")
+                    (mapcar #'package-name (package-use-list pkg))
+                    (format nil "Package ~A must :use only COMMON-LISP" pkg-name))))
+  (let* ((pkg-src (strip-lisp-comments (read-file-utf8 (concatenate 'string (source-root-prefix) "packages.lisp"))))
+         (forms (let ((*read-eval* nil))
+                  (with-input-from-string (st pkg-src)
+                    (loop for form = (read st nil :eof)
+                          until (eq form :eof)
+                          collect form)))))
+    (dolist (target '("axiom.relation" "axiom.smt"))
+      (let* ((dp (find-if (lambda (f)
+                            (and (consp f)
+                                 (string-equal (symbol-name (first f)) "DEFPACKAGE")
+                                 (string-equal (string (second f)) target)))
+                          forms))
+             (use-clause (when dp (assoc :use (cddr dp)))))
+        (assert-true dp (format nil "defpackage ~A missing from packages.lisp" target))
+        (assert-true (and use-clause
+                          (= (length (cdr use-clause)) 1)
+                          (string-equal (string (second use-clause)) "CL"))
+                     (format nil "defpackage ~A must have (:use #:cl) only" target))))))

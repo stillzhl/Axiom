@@ -86,7 +86,21 @@
                             " {--obligation ID | --observation-kind KW}"
                             " [--producer ID] [--observed-at EPOCH] [--contract-digest DIGEST] [--ledger PATH]"
                             " | axiom agent-gate --input MODULE.axl|SCENARIO.edn"
-                            " [--protocol generic|claude-stop-hook] [--max-items N]")))))
+                            " [--protocol generic|claude-stop-hook] [--max-items N]"
+                            " [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]")))))
+
+(defun usage-0012 ()
+  (values
+   4
+   (axv:ax-map-of
+    "error" (axv:kw "usage")
+    "message" (axv:make-ax-str
+               (concatenate 'string
+                            "axiom prove --input PATH [--blob name=path ...] [--z3 PATH]"
+                            " [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json]"
+                            " | axiom check-relation --model PATH --rows PATH [--format edn|json]")))))
+
+(defconstant +max-blob-bytes+ 4194304)
 
 (defun read-bounded-bytes (path &key (io-error-kind :operational) (io-error-msg "Cannot read input file"))
   (let ((buf (make-array (1+ axv:+max-bytes+) :element-type '(unsigned-byte 8)))
@@ -101,6 +115,56 @@
     (when (> n axv:+max-bytes+)
       (axv:invalid! "EDN byte limit exceeded" nil))
     (subseq buf 0 n)))
+
+(defun read-blob-bytes (path)
+  (let ((kind (axfs:lstat-kind path)))
+    (unless kind
+      (axv:operational! "Blob file does not exist" (axv:ax-map-of "path" (axv:make-ax-str path))))
+    (unless (or (eq kind :regular)
+                (and (eq kind :symlink)
+                     (ignore-errors (sb-posix:s-isreg (sb-posix:stat-mode (sb-posix:stat path))))))
+      (axv:operational! "Blob path is not a regular file" (axv:ax-map-of "path" (axv:make-ax-str path)))))
+  (let ((buf (make-array (1+ +max-blob-bytes+) :element-type '(unsigned-byte 8)))
+        (n 0))
+    (handler-case
+        (with-open-file (st path :direction :input :element-type '(unsigned-byte 8))
+          (setf n (read-sequence buf st)))
+      (error ()
+        (axv:operational! "Cannot read blob file" (axv:ax-map-of "path" (axv:make-ax-str path)))))
+    (when (> n +max-blob-bytes+)
+      (axv:invalid! "Blob byte limit exceeded (max 4 MiB)"
+                    (axv:ax-map-of "limit" (axv:make-ax-int +max-blob-bytes+)
+                                   "path" (axv:make-ax-str path))))
+    (subseq buf 0 n)))
+
+(defun load-blobs! (blob-specs)
+  (let ((seen nil)
+        (input-pairs nil)
+        (digest-pairs nil))
+    (dolist (spec blob-specs)
+      (let ((pos (and (stringp spec) (position #\= spec))))
+        (unless (and pos (> pos 0) (< (1+ pos) (length spec)))
+          (axv:invalid! "Malformed --blob argument; expected name=path"
+                        (axv:ax-map-of "blob" (axv:make-ax-str (or spec "")))))
+        (let ((name (subseq spec 0 pos))
+              (path (subseq spec (1+ pos))))
+          (when (or (axv:str-blank-p name) (axv:str-blank-p path))
+            (axv:invalid! "Malformed --blob argument; name and path must be non-blank"
+                          (axv:ax-map-of "blob" (axv:make-ax-str spec))))
+          (when (member name seen :test #'string=)
+            (axv:invalid! "Duplicate --blob name"
+                          (axv:ax-map-of "name" (axv:make-ax-str name))))
+          (push name seen)
+          (let* ((bytes (read-blob-bytes path))
+                 (digest (axc:sha256-bytes bytes))
+                 (text (axr:decode-strict-utf8! bytes))
+                 (name-ax (axv:make-ax-str name))
+                 (dig-ax (axv:make-ax-str digest)))
+            (push (cons name-ax (axv:ax-map-of "text" (axv:make-ax-str text) "sha256" dig-ax))
+                  input-pairs)
+            (push (cons name-ax dig-ax) digest-pairs)))))
+    (values (axv:pairs->ax-map (sort input-pairs #'axc:utf16< :key (lambda (p) (axv:ax-str-val (car p)))))
+            (axv:pairs->ax-map (sort digest-pairs #'axc:utf16< :key (lambda (p) (axv:ax-str-val (car p))))))))
 
 (defun read-ingest-bytes (path)
   (let ((kind (axfs:lstat-kind path)))
@@ -136,10 +200,10 @@
        (>= (length path) 4)
        (string-equal ".axl" (subseq path (- (length path) 4)))))
 
-(defun load-scenario-or-harness! (path)
+(defun load-scenario-or-harness! (path &key inputs max-steps)
   (let ((txt (read-input-text path :io-error-kind :operational :io-error-msg "Cannot read input file")))
     (if (axl-path-p path)
-        (axl:eval-module-to-data txt)
+        (axl:eval-module-to-data txt :inputs inputs :max-steps max-steps)
         (axr:read-strict-data txt))))
 
 (defun extract-format-flag (args)
@@ -207,6 +271,49 @@
                 (setf (gethash f tbl) v))
        tbl))))
 
+(defun parse-multi-flag-pairs (operands single-flags &key multi-flags (allow-empty nil))
+  (cond
+    ((null operands)
+     (when allow-empty
+       (values (make-hash-table :test #'equal) (make-hash-table :test #'equal) t)))
+    ((oddp (length operands)) (values nil nil nil))
+    (t
+     (let ((singles (make-hash-table :test #'equal))
+           (multis (make-hash-table :test #'equal))
+           (cur operands))
+       (loop while cur
+             for f = (pop cur)
+             for v = (pop cur)
+             do (cond
+                  ((and (stringp f) (stringp v) (member f single-flags :test #'string=))
+                   (when (gethash f singles)
+                     (return-from parse-multi-flag-pairs (values nil nil nil)))
+                   (setf (gethash f singles) v))
+                  ((and (stringp f) (stringp v) (member f multi-flags :test #'string=))
+                   (push v (gethash f multis)))
+                  (t
+                   (return-from parse-multi-flag-pairs (values nil nil nil)))))
+       (maphash (lambda (k vals)
+                  (setf (gethash k multis) (nreverse vals)))
+                multis)
+       (values singles multis t)))))
+
+(defun parse-pos-int-flag! (s flag-name)
+  (let ((n (parse-strict-int s)))
+    (unless (and n (plusp n))
+      (axv:invalid! (format nil "Invalid ~A (must be positive integer)" flag-name)
+                    (axv:ax-map-of "flag" (axv:make-ax-str flag-name)
+                                   "value" (axv:make-ax-str s))))
+    n))
+
+(defun build-cli-solve-fn! (z3-path req-ver tmo)
+  (if tmo
+      (axadz3:make-z3-solve-fn :z3-path z3-path
+                               :require-version req-ver
+                               :timeout-ms tmo)
+      (axadz3:make-z3-solve-fn :z3-path z3-path
+                               :require-version req-ver)))
+
 (defun parse-repo-slug (slug)
   (when (stringp slug)
     (let ((parts (axv:str-split slug #\/)))
@@ -233,18 +340,39 @@
       (usage)))
 
 (defun cmd-evaluate (operands)
-  (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
-      (let* ((val (load-scenario-or-harness! (second operands)))
-             (dec (if (axh:is-v2-harness-p val)
-                      (axh:evaluate-harness val)
-                      (axk1:evaluate val)))
-             (res (axv:ax-map-get-kw dec "result"))
-             (code (cond
-                     ((axv:kw-is res nil "allow") 0)
-                     ((axv:kw-is res nil "deny") 2)
-                     (t 3))))
-        (values code dec))
-      (usage)))
+  (multiple-value-bind (opts multis ok-p)
+      (parse-multi-flag-pairs operands
+                              '("--input" "--z3" "--require-z3-version" "--timeout-ms" "--max-steps")
+                              :multi-flags '("--blob"))
+    (unless (and ok-p (gethash "--input" opts))
+      (return-from cmd-evaluate (usage)))
+    (let* ((input-path (gethash "--input" opts))
+           (z3-path (gethash "--z3" opts))
+           (req-ver (gethash "--require-z3-version" opts))
+           (tmo (when (gethash "--timeout-ms" opts)
+                  (parse-pos-int-flag! (gethash "--timeout-ms" opts) "--timeout-ms")))
+           (max-steps (when (gethash "--max-steps" opts)
+                        (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
+           (blob-specs (gethash "--blob" multis)))
+      (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
+        (let* ((val (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps))
+               (solve-fn (when (and (axh:is-v2-harness-p val) z3-path)
+                           (axh:validate-harness! (axh:bind-auto-digests val))
+                           (build-cli-solve-fn! z3-path req-ver tmo)))
+               (dec (if (axh:is-v2-harness-p val)
+                        (axh:evaluate-harness val
+                                              :solve-fn solve-fn
+                                              :z3-version req-ver
+                                              :blob-digests (when (plusp (axv:ax-count blob-digests))
+                                                              blob-digests))
+                        (axk1:evaluate val)))
+               (res (axv:ax-map-get-kw dec "result"))
+               (code (cond
+                       ((axv:kw-is res nil "allow") 0)
+                       ((axv:kw-is res nil "deny") 2)
+                       ((axv:kw-is res nil "operational") 5)
+                       (t 3))))
+          (values code dec))))))
 
 (defun cmd-status (operands)
   (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
@@ -1041,8 +1169,12 @@
       (values 0 event))))
 
 (defun cmd-agent-gate (operands)
-  (let ((opts (parse-flag-pairs operands '("--input" "--protocol" "--max-items"))))
-    (unless (and opts (gethash "--input" opts))
+  (multiple-value-bind (opts multis ok-p)
+      (parse-multi-flag-pairs operands
+                              '("--input" "--protocol" "--max-items"
+                                "--z3" "--require-z3-version" "--timeout-ms" "--max-steps")
+                              :multi-flags '("--blob"))
+    (unless (and ok-p (gethash "--input" opts))
       (return-from cmd-agent-gate (usage-0009)))
     (let* ((input-path (gethash "--input" opts))
            (proto-s (or (gethash "--protocol" opts) "generic"))
@@ -1053,17 +1185,96 @@
                                         (axv:ax-map-of "protocol" (axv:make-ax-str proto-s))))))
            (max-s (gethash "--max-items" opts))
            (max-items (if max-s
-                          (let ((n (parse-strict-int max-s)))
-                            (unless (and n (plusp n))
-                              (axv:invalid! "Invalid --max-items (must be positive integer)"
-                                            (axv:ax-map-of "max-items" (axv:make-ax-str max-s))))
-                            n)
+                          (parse-pos-int-flag! max-s "--max-items")
                           20))
-           (val (load-scenario-or-harness! input-path)))
-      (axh:project-agent-gate val
-                              :protocol proto-kw
-                              :max-items max-items
-                              :redact-pred #'axexec:directive-match-p))))
+           (z3-path (gethash "--z3" opts))
+           (req-ver (gethash "--require-z3-version" opts))
+           (tmo (when (gethash "--timeout-ms" opts)
+                  (parse-pos-int-flag! (gethash "--timeout-ms" opts) "--timeout-ms")))
+           (max-steps (when (gethash "--max-steps" opts)
+                        (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
+           (blob-specs (gethash "--blob" multis)))
+      (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
+        (let* ((val (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps))
+               (solve-fn (when (and (axh:is-v2-harness-p val) z3-path)
+                           (axh:validate-harness! (axh:bind-auto-digests val))
+                           (build-cli-solve-fn! z3-path req-ver tmo))))
+          (axh:project-agent-gate val
+                                  :protocol proto-kw
+                                  :max-items max-items
+                                  :redact-pred #'axexec:directive-match-p
+                                  :solve-fn solve-fn
+                                  :z3-version req-ver
+                                  :blob-digests (when (plusp (axv:ax-count blob-digests))
+                                                  blob-digests)))))))
+
+;;; ------------------------------------------------------------------
+;;; Spec 0012 Formal Proofs & Finite Relation Tables Commands
+
+(defun coerce-formal-suite! (data)
+  (unless (axv:ax-map-p data)
+    (axv:invalid! "Formal proof input must be a suite or declaration map" nil))
+  (cond
+    ((axv:ax-map-contains-kw? data "declarations")
+     (axsmt:validate-suite! data))
+    ((axv:ax-map-contains-kw? data "kind")
+     (let* ((decl (axsmt:validate-declaration! data))
+            (did (axv:ax-map-get-kw decl "id"))
+            (suite (axv:ax-map-of
+                    "schema/version" (axv:make-ax-int 1)
+                    "id" did
+                    "declarations" (axv:ax-vec-of decl))))
+       (if (axv:ax-map-contains-kw? decl "timeout-ms")
+           (axsmt:validate-suite! (axv:ax-map-assoc-kw suite "timeout-ms"
+                                                       (axv:ax-map-get-kw decl "timeout-ms")))
+           (axsmt:validate-suite! suite))))
+    (t (axv:invalid! "Formal proof input must contain :declarations or :kind" nil))))
+
+(defun cmd-prove (operands)
+  (multiple-value-bind (opts multis ok-p)
+      (parse-multi-flag-pairs operands
+                              '("--input" "--z3" "--require-z3-version" "--timeout-ms" "--max-steps")
+                              :multi-flags '("--blob"))
+    (unless (and ok-p (gethash "--input" opts))
+      (return-from cmd-prove (usage-0012)))
+    (let* ((input-path (gethash "--input" opts))
+           (z3-path (gethash "--z3" opts))
+           (req-ver (gethash "--require-z3-version" opts))
+           (tmo (when (gethash "--timeout-ms" opts)
+                  (parse-pos-int-flag! (gethash "--timeout-ms" opts) "--timeout-ms")))
+           (max-steps (when (gethash "--max-steps" opts)
+                        (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
+           (blob-specs (gethash "--blob" multis)))
+      (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
+        ;; Evaluate and validate suite upfront before probing Z3 so invalid inputs always exit 4.
+        (let* ((raw-data (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps))
+               (suite (coerce-formal-suite! raw-data))
+               (solve-fn (build-cli-solve-fn! z3-path req-ver tmo))
+               (rep (axsmt:evaluate-suite suite
+                                          :solve-fn solve-fn
+                                          :z3-version req-ver
+                                          :blob-digests (when (plusp (axv:ax-count blob-digests))
+                                                          blob-digests)
+                                          :timeout-ms tmo
+                                          :admission-p nil))
+               (code (axv:ax-int-val (axv:ax-map-get-kw rep "exit-code"))))
+          (values code rep))))))
+
+(defun cmd-check-relation (operands)
+  (let ((opts (parse-flag-pairs operands '("--model" "--rows"))))
+    (unless (and opts (gethash "--model" opts) (gethash "--rows" opts))
+      (return-from cmd-check-relation (usage-0012)))
+    (let* ((model (load-scenario-or-harness! (gethash "--model" opts)))
+           (rows (read-input (gethash "--rows" opts)
+                             :io-error-kind :operational
+                             :io-error-msg "Cannot read relation rows file"))
+           (rep (axrel:check model rows))
+           (res (axv:ax-map-get-kw rep "result"))
+           (code (cond
+                   ((axv:kw-is res nil "allow") 0)
+                   ((axv:kw-is res nil "deny") 2)
+                   (t 3))))
+      (values code rep))))
 
 ;;; ------------------------------------------------------------------
 ;;; Top-Level Dispatcher & Standalone Binary Entrypoint
@@ -1110,6 +1321,8 @@
                 ((string= command "lang-spec") (cmd-lang-spec operands))
                 ((string= command "ingest") (cmd-ingest operands))
                 ((string= command "agent-gate") (cmd-agent-gate operands))
+                ((string= command "prove") (cmd-prove operands))
+                ((string= command "check-relation") (cmd-check-relation operands))
                 (t (usage)))
             (values ex out fmt raw?)))
       (axv:axiom-error (e)

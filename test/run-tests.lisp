@@ -9,7 +9,12 @@
                   "spec-0005-gate-test.lisp"
                   "spec-0006-execution-test.lisp"
                   "spec-0007-meta-harness-test.lisp"
-                  "spec-0009-bridges-test.lisp"))
+                  "spec-0009-bridges-test.lisp"
+                  "spec-0012-logic-test.lisp"
+                  "spec-0012-relation-test.lisp"
+                  "spec-0012-smt-test.lisp"
+                  "spec-0012-z3-test.lisp"
+                  "spec-0012-integration-test.lisp"))
     (load (merge-pathnames file this-dir) :verbose nil :print nil)))
 
 (axiom.test:run-all-tests)

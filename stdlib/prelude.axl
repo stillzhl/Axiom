@@ -158,3 +158,26 @@
      :changes (get opts :changes {:complete? true :files []})
      :task (get opts :task)
      :now (get opts :now 0)}))
+
+(defn defrelation [id & args]
+  (let [opts (kv-pairs->map args)
+        base (merge opts {:schema/version 1 :id id})]
+    (if (contains? base :invariants)
+        (assoc base :invariants (vec (get base :invariants)))
+        base)))
+
+(defn defproof [id & args]
+  (merge (kv-pairs->map args) {:schema/version 1 :kind :proof :id id}))
+
+(defn defwitness [id & args]
+  (merge (kv-pairs->map args) {:schema/version 1 :kind :witness :id id}))
+
+(defn defmutant [id & args]
+  (merge (kv-pairs->map args) {:schema/version 1 :kind :mutant :id id}))
+
+(defn defformal-suite [id & args]
+  (let [opts (kv-pairs->map args)
+        base (merge opts {:schema/version 1 :id id})]
+    (if (contains? base :declarations)
+        (assoc base :declarations (vec (get base :declarations)))
+        base)))
