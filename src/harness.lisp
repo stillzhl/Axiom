@@ -734,7 +734,9 @@
                         (axv:invalid! "Each declaration evidence entry must be a map with :id"
                                       (axv:ax-map-of "reason" (axv:kw "malformed-evidence"))))
                       (setf (gethash (axv:ax-str-val (axv:ax-map-get-kw item "id")) decls-by-id) item)))
-           (let ((decl-results
+           (let* ((suite-defs (when (axv:ax-map-contains-kw? norm-suite "defs")
+                                (axv:ax-map-get-kw norm-suite "defs")))
+                  (decl-results
                    (loop for d across decls-arr
                          for did = (axv:ax-str-val (axv:ax-map-get-kw d "id"))
                          for d-tmo = (if (axv:ax-map-contains-kw? d "timeout-ms")
@@ -753,7 +755,8 @@
                                       "model" axv:+nil+)
                                      (let* ((vr (axsmt:verify-proof-evidence d de
                                                                              :expected-z3-version eff-ver
-                                                                             :timeout-ms d-tmo))
+                                                                             :timeout-ms d-tmo
+                                                                             :suite-defs suite-defs))
                                             (enriched (axv:ax-map-assoc-kw vr "id" (axv:make-ax-str did))))
                                        enriched)))))
              (let* ((stale-contract-p

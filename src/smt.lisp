@@ -810,7 +810,7 @@
   '("schema/version" "kind" "id" "sorts" "premise" "conclusion" "defs" "timeout-ms" "description"))
 
 (defparameter +suite-allowed-keys+
-  '("schema/version" "id" "declarations" "timeout-ms" "description"))
+  '("schema/version" "id" "defs" "declarations" "timeout-ms" "description"))
 
 (defun check-map-keys! (m required allowed context)
   (unless (axv:ax-map-p m)
@@ -874,7 +874,66 @@
                                  :ir body-ir))))
           (setf (compile-ctx-defs ctx) (append (compile-ctx-defs ctx) (list entry))))))))
 
-(defun compile-declaration-ir (decl)
+(defun extract-ordered-defs (defs context)
+  (cond
+    ((or (null defs) (axv:ax-nil-p defs)) nil)
+    ((axv:ax-map-p defs)
+     (let ((ordered (sort (loop for (dk . dv) across (axv:ax-map-entries defs)
+                                collect (cons (valid-ident-name! dk context) dv))
+                          #'axc:utf16< :key #'car))
+           (seen (make-hash-table :test #'equal)))
+       (dolist (pair ordered ordered)
+         (when (gethash (car pair) seen)
+           (axv:invalid! (format nil "Duplicate helper def ~A" (car pair))
+                         (axv:ax-map-of "reason" (axv:kw "duplicate-def"))))
+         (setf (gethash (car pair) seen) t))))
+    ((axv:ax-vec-p defs)
+     (let ((seen (make-hash-table :test #'equal))
+           (out nil))
+       (loop for dm across (axv:ax-vec-items defs)
+             do (unless (and (axv:ax-map-p dm) (axv:ax-map-contains-kw? dm "name"))
+                  (axv:invalid! "Each vector def must be a map with :name"
+                                (axv:ax-map-of "reason" (axv:kw "invalid-def"))))
+                (let ((nm (valid-ident-name! (axv:ax-map-get-kw dm "name") context)))
+                  (when (gethash nm seen)
+                    (axv:invalid! (format nil "Duplicate helper def ~A" nm)
+                                  (axv:ax-map-of "reason" (axv:kw "duplicate-def"))))
+                  (setf (gethash nm seen) t)
+                  (push (cons nm dm) out)))
+       (nreverse out)))
+    (t (axv:invalid! (format nil "~A must be a map or vector" context)
+                     (axv:ax-map-of "reason" (axv:kw "invalid-def"))))))
+
+(defun merge-ordered-defs (suite-entries decl-entries)
+  (let ((decl-table (make-hash-table :test #'equal))
+        (merged nil))
+    (dolist (pair decl-entries)
+      (setf (gethash (car pair) decl-table) (cdr pair)))
+    (dolist (pair suite-entries)
+      (multiple-value-bind (override found) (gethash (car pair) decl-table)
+        (if found
+            (progn
+              (push (cons (car pair) override) merged)
+              (remhash (car pair) decl-table))
+            (push pair merged))))
+    (dolist (pair decl-entries)
+      (when (nth-value 1 (gethash (car pair) decl-table))
+        (push pair merged)))
+    (nreverse merged)))
+
+(defun compile-defs-standalone! (defs context)
+  (let ((ctx (%make-compile-ctx))
+        (entries (extract-ordered-defs defs context)))
+    (dolist (pair entries)
+      (parse-def-entry ctx (car pair) (cdr pair)))
+    entries))
+
+(defun suite-defs-value (suite-map)
+  (when (and (axv:ax-map-p suite-map) (axv:ax-map-contains-kw? suite-map "defs"))
+    (let ((d (axv:ax-map-get-kw suite-map "defs")))
+      (unless (axv:ax-nil-p d) d))))
+
+(defun compile-declaration-ir (decl &key suite-defs)
   (check-map-keys! decl '("kind" "id" "sorts" "premise" "conclusion") +decl-allowed-keys+ "declaration")
   (when (axv:ax-map-contains-kw? decl "schema/version")
     (let ((sv (axv:ax-map-get-kw decl "schema/version")))
@@ -918,24 +977,15 @@
                (push (list vname mangled sort) sort-entries)
                (push (list vname mangled sort 0) env)))
     (setf sort-entries (sort sort-entries #'axc:utf16< :key #'first))
-    (when (axv:ax-map-contains-kw? decl "defs")
-      (let ((defs (axv:ax-map-get-kw decl "defs")))
-        (cond
-          ((axv:ax-nil-p defs) nil)
-          ((axv:ax-map-p defs)
-           (let ((ordered (sort (loop for (dk . dv) across (axv:ax-map-entries defs)
-                                      collect (cons (valid-ident-name! dk "defs") dv))
-                                #'axc:utf16< :key #'car)))
-             (dolist (pair ordered)
-               (parse-def-entry ctx (car pair) (cdr pair)))))
-          ((axv:ax-vec-p defs)
-           (loop for dm across (axv:ax-vec-items defs)
-                 do (unless (and (axv:ax-map-p dm) (axv:ax-map-contains-kw? dm "name"))
-                      (axv:invalid! "Each vector def must be a map with :name"
-                                    (axv:ax-map-of "reason" (axv:kw "invalid-def"))))
-                    (parse-def-entry ctx (valid-ident-name! (axv:ax-map-get-kw dm "name") "defs") dm)))
-          (t (axv:invalid! "declaration :defs must be a map or vector"
-                           (axv:ax-map-of "reason" (axv:kw "invalid-def")))))))
+    (let* ((suite-entries (when (and suite-defs (not (axv:ax-nil-p suite-defs)))
+                            (extract-ordered-defs suite-defs "suite :defs")))
+           (decl-entries (when (axv:ax-map-contains-kw? decl "defs")
+                           (extract-ordered-defs (axv:ax-map-get-kw decl "defs") "declaration :defs")))
+           (merged-entries (if suite-entries
+                               (merge-ordered-defs suite-entries decl-entries)
+                               decl-entries)))
+      (dolist (pair merged-entries)
+        (parse-def-entry ctx (car pair) (cdr pair))))
     (let ((prem-ir (compile-expr ctx env (axv:ax-map-get-kw decl "premise") 0))
           (conc-ir (compile-expr ctx env (axv:ax-map-get-kw decl "conclusion") 0)))
       (require-sort (ir-node-sort prem-ir) :bool "premise")
@@ -988,6 +1038,7 @@
                          (axv:ax-str-val iv))
                         (t (axv:invalid! "suite :id must be a valid ASCII identifier string"
                                          (axv:ax-map-of "reason" (axv:kw "invalid-id"))))))))
+        (suite-defs (suite-defs-value suite))
         (timeout-ms (when (axv:ax-map-contains-kw? suite "timeout-ms")
                       (normalize-opt-timeout-ms (axv:ax-map-get-kw suite "timeout-ms"))))
         (desc (when (axv:ax-map-contains-kw? suite "description")
@@ -998,11 +1049,13 @@
         (decls-vec (axv:ax-map-get-kw suite "declarations"))
         (seen-ids nil)
         (norm-decls nil))
+    (when suite-defs
+      (compile-defs-standalone! suite-defs "suite :defs"))
     (unless (axv:ax-vec-p decls-vec)
       (axv:invalid! "suite :declarations must be a vector"
                     (axv:ax-map-of "reason" (axv:kw "invalid-declarations"))))
     (loop for d across (axv:ax-vec-items decls-vec)
-          for compiled = (compile-declaration-ir d)
+          for compiled = (compile-declaration-ir d :suite-defs suite-defs)
           for did = (getf compiled :id)
           do (when (member did seen-ids :test #'string=)
                (axv:invalid! (format nil "Duplicate declaration ID in suite: ~A" did)
@@ -1014,6 +1067,8 @@
                        (cons (axv:kw "declarations") (axv:seq->ax-vec (nreverse norm-decls))))))
       (when suite-id
         (setf pairs (append pairs (list (cons (axv:kw "id") (axv:make-ax-str suite-id))))))
+      (when suite-defs
+        (setf pairs (append pairs (list (cons (axv:kw "defs") suite-defs)))))
       (when timeout-ms
         (setf pairs (append pairs (list (cons (axv:kw "timeout-ms") (axv:make-ax-int timeout-ms))))))
       (when desc
@@ -1250,8 +1305,8 @@
                     (axv:ax-map-of "reason" (axv:kw "script-size-limit"))))
     (values script (axv:pairs->ax-map sym-pairs) eff-timeout)))
 
-(defun emit-script (decl phase &key timeout-ms)
-  (let ((compiled (compile-declaration-ir decl))
+(defun emit-script (decl phase &key timeout-ms suite-defs)
+  (let ((compiled (compile-declaration-ir decl :suite-defs suite-defs))
         (phase-kw (normalize-kw-name phase "emit-script phase")))
     (values (compile-script-from-ir compiled phase-kw :timeout-ms timeout-ms))))
 
@@ -1317,8 +1372,8 @@
                                    "timeout-ms" (if eff-timeout (axv:make-ax-int eff-timeout) axv:+nil+)
                                    "sym-map" sym-map)))))
 
-(defun compile-declaration-queries (decl &key timeout-ms)
-  (compile-queries-from-ir (compile-declaration-ir decl) :timeout-ms timeout-ms))
+(defun compile-declaration-queries (decl &key timeout-ms suite-defs)
+  (compile-queries-from-ir (compile-declaration-ir decl :suite-defs suite-defs) :timeout-ms timeout-ms))
 
 (defun declaration-digest-from-ir (compiled &key z3-version timeout-ms)
   (let* ((norm-ver (normalize-opt-z3-version z3-version))
@@ -1337,13 +1392,14 @@
                     "scripts" script-entries
                     "z3-version" (if norm-ver (axv:make-ax-str norm-ver) axv:+nil+)))))
 
-(defun declaration-digest (decl &key z3-version timeout-ms)
-  (declaration-digest-from-ir (compile-declaration-ir decl)
+(defun declaration-digest (decl &key z3-version timeout-ms suite-defs)
+  (declaration-digest-from-ir (compile-declaration-ir decl :suite-defs suite-defs)
                               :z3-version z3-version
                               :timeout-ms timeout-ms))
 
 (defun suite-digest (suite &key z3-version blob-digests timeout-ms)
   (let* ((norm-suite (validate-suite! suite))
+         (suite-defs (suite-defs-value norm-suite))
          (norm-ver (normalize-opt-z3-version z3-version))
          (canon-blobs (normalize-blob-digests blob-digests))
          (suite-timeout (or (normalize-opt-timeout-ms timeout-ms)
@@ -1352,20 +1408,22 @@
          (decl-digests
            (axv:seq->ax-vec
             (loop for d across (axv:ax-vec-items (axv:ax-map-get-kw norm-suite "declarations"))
-                  for compiled = (compile-declaration-ir d)
+                  for compiled = (compile-declaration-ir d :suite-defs suite-defs)
                   for eff-t = (or (getf compiled :timeout-ms) suite-timeout)
                   collect (axv:make-ax-str
                            (declaration-digest-from-ir compiled
                                                        :z3-version norm-ver
-                                                       :timeout-ms eff-t))))))
-    (axc:digest
-     (axv:ax-map-of "schema/version" (axv:make-ax-int 1)
-                    "id" (if (axv:ax-map-contains-kw? norm-suite "id")
-                             (axv:ax-map-get-kw norm-suite "id")
-                             axv:+nil+)
-                    "declarations" decl-digests
-                    "blob-digests" canon-blobs
-                    "z3-version" (if norm-ver (axv:make-ax-str norm-ver) axv:+nil+)))))
+                                                       :timeout-ms eff-t)))))
+         (digest-map (axv:ax-map-of "schema/version" (axv:make-ax-int 1)
+                                    "id" (if (axv:ax-map-contains-kw? norm-suite "id")
+                                             (axv:ax-map-get-kw norm-suite "id")
+                                             axv:+nil+)
+                                    "declarations" decl-digests
+                                    "blob-digests" canon-blobs
+                                    "z3-version" (if norm-ver (axv:make-ax-str norm-ver) axv:+nil+))))
+    (when suite-defs
+      (setf digest-map (axv:ax-map-assoc-kw digest-map "defs" suite-defs)))
+    (axc:digest digest-map)))
 
 ;;; ------------------------------------------------------------------
 ;;; Pure Bounded SMT-LIB2 S-Expression Parser (zero symbol creation)
@@ -1604,6 +1662,65 @@
             (<= 1 (parse-integer ws) +max-bitvec-width+))))
     (t nil)))
 
+(defun parse-model-decimal-atom (form)
+  (unless (sexpr-atom-p form)
+    (return-from parse-model-decimal-atom (values nil nil nil nil)))
+  (let* ((s (sexpr-val form))
+         (dot (position #\. s :test #'char=)))
+    (unless dot
+      (return-from parse-model-decimal-atom (values nil nil nil nil)))
+    (when (position #\. s :start (1+ dot) :test #'char=)
+      (return-from parse-model-decimal-atom (values nil nil nil "malformed decimal model value")))
+    (let ((int-part (subseq s 0 dot))
+          (frac-part (subseq s (1+ dot))))
+      (unless (and (decimal-digits-p int-part) (decimal-digits-p frac-part))
+        (return-from parse-model-decimal-atom (values nil nil nil "malformed decimal model value")))
+      (when (> (+ (length int-part) (length frac-part)) +max-bigint-digits+)
+        (return-from parse-model-decimal-atom (values nil nil nil "decimal model value exceeds digit cap")))
+      (let* ((int-val (parse-integer int-part))
+             (frac-val (parse-integer frac-part))
+             (scale (expt 10 (length frac-part)))
+             (num (+ (* int-val scale) frac-val))
+             (g (gcd num scale)))
+        (values (/ num g) (/ scale g) t nil)))))
+
+(defun parse-model-num (form)
+  (multiple-value-bind (iv ok) (parse-model-int form)
+    (when ok
+      (return-from parse-model-num (values iv 1 t nil))))
+  (multiple-value-bind (num den ok err) (parse-model-decimal-atom form)
+    (when err
+      (return-from parse-model-num (values nil nil nil err)))
+    (when ok
+      (return-from parse-model-num (values num den t nil))))
+  (when (and (sexpr-list-p form)
+             (= (length (sexpr-val form)) 2)
+             (sexpr-atom= (first (sexpr-val form)) "-"))
+    (multiple-value-bind (num den ok err) (parse-model-decimal-atom (second (sexpr-val form)))
+      (when err
+        (return-from parse-model-num (values nil nil nil err)))
+      (when ok
+        (return-from parse-model-num (values (- num) den t nil)))))
+  (values nil nil nil "unsupported rational model value"))
+
+(defun make-rat-ax (num den)
+  (when (zerop den)
+    (return-from make-rat-ax (values nil "zero denominator in rational model value")))
+  (when (minusp den)
+    (setf num (- num) den (- den)))
+  (let* ((g (gcd num den))
+         (rnum (/ num g))
+         (rden (/ den g)))
+    (when (or (and (not (axv:int64-p rnum))
+                   (> (length (format nil "~D" (abs rnum))) +max-bigint-digits+))
+              (and (not (axv:int64-p rden))
+                   (> (length (format nil "~D" rden)) +max-bigint-digits+)))
+      (return-from make-rat-ax (values nil "rational model value exceeds digit cap")))
+    (values (axv:ax-vec-of (axv:kw "rat")
+                           (integer-to-ax-repr rnum)
+                           (integer-to-ax-repr rden))
+            nil)))
+
 (defun parse-model-value (form)
   (cond
     ((sexpr-atom= form "true") (values axv:+true+ nil))
@@ -1615,6 +1732,12 @@
           (when (> (length s) +max-bigint-digits+)
             (return-from parse-model-value (values nil "integer model value exceeds digit cap")))
           (values (integer-to-ax-repr (parse-integer s)) nil))
+         ((position #\. s :test #'char=)
+          (multiple-value-bind (num den ok err) (parse-model-decimal-atom form)
+            (cond
+              (err (values nil err))
+              (ok (make-rat-ax num den))
+              (t (values nil (format nil "unsupported model atom: ~A" s))))))
          ((axv:str-starts-with-p s "#x")
           (let ((hex (subseq s 2)))
             (unless (and (hex-digits-p hex) (<= (* 4 (length hex)) +max-bitvec-width+))
@@ -1640,7 +1763,7 @@
          ((or (sexpr-atom= (first elems) "lambda")
               (sexpr-atom= (first elems) "as-array"))
           (values nil (format nil "unsupported model value form: ~A" (sexpr-val (first elems)))))
-         ;; Unary negation: (- n) or (- (/ a b))
+         ;; Unary negation: (- n), (- d.d), or (- (/ a b))
          ((and (= (length elems) 2) (sexpr-atom= (first elems) "-"))
           (let ((inner (second elems)))
             (multiple-value-bind (iv ok) (parse-model-int inner)
@@ -1649,6 +1772,12 @@
                  (when (> (length (format nil "~D" (abs iv))) +max-bigint-digits+)
                    (return-from parse-model-value (values nil "integer model value exceeds digit cap")))
                  (values (integer-to-ax-repr (- iv)) nil))
+                ((and (sexpr-atom-p inner) (position #\. (sexpr-val inner) :test #'char=))
+                 (multiple-value-bind (num den dok derr) (parse-model-decimal-atom inner)
+                   (cond
+                     (derr (values nil derr))
+                     (dok (make-rat-ax (- num) den))
+                     (t (values nil "unsupported negation in model value")))))
                 ((and (sexpr-list-p inner)
                       (= (length (sexpr-val inner)) 3)
                       (sexpr-atom= (first (sexpr-val inner)) "/"))
@@ -1658,43 +1787,26 @@
                        (let* ((items (axv:ax-vec-items rv))
                               (num (eval-const-int-arg (svref items 1) "rat"))
                               (den (eval-const-int-arg (svref items 2) "rat")))
-                         (values (axv:ax-vec-of (axv:kw "rat")
-                                                (integer-to-ax-repr (- num))
-                                                (integer-to-ax-repr den))
-                                 nil)))))
+                         (make-rat-ax (- num) den)))))
                 (t (values nil "unsupported negation in model value"))))))
-         ;; Rational: (/ a b) with optional (- ...) numerator/denominator
+         ;; Rational: (/ a b) with integer or decimal (optionally negated) operands
          ((and (= (length elems) 3) (sexpr-atom= (first elems) "/"))
-          (multiple-value-bind (num ok1) (parse-model-int (second elems))
-            (multiple-value-bind (den ok2) (parse-model-int (third elems))
-              (cond
-                ((not (and ok1 ok2))
-                 (values nil "unsupported rational model value"))
-                ((zerop den)
-                 (values nil "zero denominator in rational model value"))
-                (t
-                 (when (minusp den)
-                   (setf num (- num) den (- den)))
-                 (values (axv:ax-vec-of (axv:kw "rat")
-                                        (integer-to-ax-repr num)
-                                        (integer-to-ax-repr den))
-                         nil))))))
-         ;; Edge-case rational: ((- a) / b)
+          (multiple-value-bind (n1 d1 ok1 err1) (parse-model-num (second elems))
+            (when err1 (return-from parse-model-value (values nil err1)))
+            (multiple-value-bind (n2 d2 ok2 err2) (parse-model-num (third elems))
+              (when err2 (return-from parse-model-value (values nil err2)))
+              (if (and ok1 ok2)
+                  (make-rat-ax (* n1 d2) (* d1 n2))
+                  (values nil "unsupported rational model value")))))
+         ;; Edge-case rational: (a / b)
          ((and (= (length elems) 3) (sexpr-atom= (second elems) "/"))
-          (multiple-value-bind (num ok1) (parse-model-int (first elems))
-            (multiple-value-bind (den ok2) (parse-model-int (third elems))
-              (cond
-                ((not (and ok1 ok2))
-                 (values nil "unsupported rational model value"))
-                ((zerop den)
-                 (values nil "zero denominator in rational model value"))
-                (t
-                 (when (minusp den)
-                   (setf num (- num) den (- den)))
-                 (values (axv:ax-vec-of (axv:kw "rat")
-                                        (integer-to-ax-repr num)
-                                        (integer-to-ax-repr den))
-                         nil))))))
+          (multiple-value-bind (n1 d1 ok1 err1) (parse-model-num (first elems))
+            (when err1 (return-from parse-model-value (values nil err1)))
+            (multiple-value-bind (n2 d2 ok2 err2) (parse-model-num (third elems))
+              (when err2 (return-from parse-model-value (values nil err2)))
+              (if (and ok1 ok2)
+                  (make-rat-ax (* n1 d2) (* d1 n2))
+                  (values nil "unsupported rational model value")))))
          ;; Indexed bitvector: (_ bvN w)
          ((and (= (length elems) 3)
                (sexpr-atom= (first elems) "_")
@@ -1717,6 +1829,28 @@
                       nil))))
          (t (values nil "unsupported compound model value")))))
     (t (values nil "unsupported model value token"))))
+
+(defun z3-total-div-helper-p (raw-name params-form ret-sort-form)
+  (let ((expected-sort (cond
+                         ((string= raw-name "/0") "Real")
+                         ((or (string= raw-name "div0") (string= raw-name "mod0")) "Int")
+                         (t nil))))
+    (and expected-sort
+         (sexpr-list-p params-form)
+         (= (length (sexpr-val params-form)) 2)
+         (let ((p1 (first (sexpr-val params-form)))
+               (p2 (second (sexpr-val params-form))))
+           (and (sexpr-list-p p1) (= (length (sexpr-val p1)) 2)
+                (sexpr-atom-p (first (sexpr-val p1)))
+                (plusp (length (sexpr-val (first (sexpr-val p1)))))
+                (sexpr-atom= (second (sexpr-val p1)) expected-sort)
+                (sexpr-list-p p2) (= (length (sexpr-val p2)) 2)
+                (sexpr-atom-p (first (sexpr-val p2)))
+                (plusp (length (sexpr-val (first (sexpr-val p2)))))
+                (sexpr-atom= (second (sexpr-val p2)) expected-sort)
+                (string/= (sexpr-val (first (sexpr-val p1)))
+                          (sexpr-val (first (sexpr-val p2))))))
+         (sexpr-atom= ret-sort-form expected-sort))))
 
 (defun model-fail (msg)
   (axv:ax-map-of "ok" axv:+false+
@@ -1744,27 +1878,34 @@
                      (sexpr-atom= (first (sexpr-val entry)) "define-fun")
                      (sexpr-atom-p (second (sexpr-val entry)))
                      (sexpr-list-p (third (sexpr-val entry)))
-                     (null (sexpr-val (third (sexpr-val entry))))
                      (valid-model-sort-form-p (fourth (sexpr-val entry))))
           (return-from parse-model (model-fail "malformed or unsupported define-fun in model")))
         (let* ((raw-name (sexpr-val (second (sexpr-val entry))))
+               (params-form (third (sexpr-val entry)))
+               (ret-sort-form (fourth (sexpr-val entry)))
                (val-form (fifth (sexpr-val entry))))
           (when (member raw-name seen-names :test #'string=)
             (return-from parse-model (model-fail "duplicate define-fun in model")))
           (push raw-name seen-names)
-          (multiple-value-bind (val verr) (parse-model-value val-form)
-            (when verr (return-from parse-model (model-fail verr)))
-            (let ((mapped (when (and sym-map (axv:ax-map-p sym-map))
-                            (axv:ax-map-get-str sym-map raw-name))))
-              (cond
-                ((and mapped (axv:ax-str-p mapped))
-                 (push (cons mapped val) pairs))
-                ((and sym-map (axv:ax-map-p sym-map)
-                      (or (axv:str-starts-with-p raw-name "_s")
-                          (axv:str-starts-with-p raw-name "f_")))
-                 nil)
-                (t
-                 (push (cons (axv:make-ax-str raw-name) val) pairs)))))))
+          (cond
+            ((z3-total-div-helper-p raw-name params-form ret-sort-form)
+             nil)
+            ((not (null (sexpr-val params-form)))
+             (return-from parse-model (model-fail "malformed or unsupported define-fun in model")))
+            (t
+             (multiple-value-bind (val verr) (parse-model-value val-form)
+               (when verr (return-from parse-model (model-fail verr)))
+               (let ((mapped (when (and sym-map (axv:ax-map-p sym-map))
+                               (axv:ax-map-get-str sym-map raw-name))))
+                 (cond
+                   ((and mapped (axv:ax-str-p mapped))
+                    (push (cons mapped val) pairs))
+                   ((and sym-map (axv:ax-map-p sym-map)
+                         (or (axv:str-starts-with-p raw-name "_s")
+                             (axv:str-starts-with-p raw-name "f_")))
+                    nil)
+                   (t
+                    (push (cons (axv:make-ax-str raw-name) val) pairs)))))))))
       (axv:ax-map-of "ok" axv:+true+
                      "status" (axv:kw "ok")
                      "reason" axv:+nil+
@@ -1950,6 +2091,7 @@
 
 (defun evaluate-suite (suite &key solve-fn z3-version blob-digests timeout-ms admission-p)
   (let* ((norm-suite (validate-suite! suite))
+         (suite-defs (suite-defs-value norm-suite))
          (norm-ver (normalize-opt-z3-version z3-version))
          (canon-blobs (normalize-blob-digests blob-digests))
          (suite-timeout (or (normalize-opt-timeout-ms timeout-ms)
@@ -1968,7 +2110,7 @@
       (let* ((decl-reports
                (axv:seq->ax-vec
                 (loop for d across decls-arr
-                      for compiled = (compile-declaration-ir d)
+                      for compiled = (compile-declaration-ir d :suite-defs suite-defs)
                       for eff-t = (or (getf compiled :timeout-ms) suite-timeout)
                       for queries = (compile-queries-from-ir compiled :timeout-ms eff-t)
                       for d-dig = (declaration-digest-from-ir compiled :z3-version nil :timeout-ms eff-t)
@@ -2012,7 +2154,7 @@
                         (axv:ax-map-of "reason" (axv:kw "missing-solver"))))
     (let* ((decl-reports-list
              (loop for d across decls-arr
-                   for compiled = (compile-declaration-ir d)
+                   for compiled = (compile-declaration-ir d :suite-defs suite-defs)
                    for eff-t = (or (getf compiled :timeout-ms) suite-timeout)
                    for queries = (compile-queries-from-ir compiled :timeout-ms eff-t)
                    for d-dig = (declaration-digest-from-ir compiled :z3-version norm-ver :timeout-ms eff-t)
@@ -2138,8 +2280,11 @@
     ((string= v-str "operational") "evidence-operational")
     (t "evidence-verified")))
 
-(defun verify-proof-evidence (decl evidence &key expected-z3-version timeout-ms)
-  (let* ((compiled (compile-declaration-ir decl))
+(defun verify-proof-evidence (decl evidence &key expected-z3-version timeout-ms suite-defs)
+  (let* ((eff-suite-defs (when (and suite-defs (not (axv:ax-nil-p suite-defs)))
+                           (compile-defs-standalone! suite-defs "suite :defs")
+                           suite-defs))
+         (compiled (compile-declaration-ir decl :suite-defs eff-suite-defs))
          (norm-expected (normalize-opt-z3-version expected-z3-version)))
     (unless (axv:ax-map-p evidence)
       (axv:invalid! "Proof evidence must be a map"
