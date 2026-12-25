@@ -7,9 +7,68 @@
 **Check what a coding agent actually verified before accepting its work.**
 
 Axiom is a local CLI that checks test reports, execution traces and repository
-changes against explicit rules. It returns **allow** (0) when they hold,
-**deny** (2) on a violation or **defer** (3) for missing evidence. Your agent,
-CI job and reviewer can inspect the same decision. No model or API key required.
+changes against explicit rules. It can also prove properties of behavior you
+model in `.axl`. Your agent, CI job and reviewer see the same decision and
+evidence. No LLM or API key required.
+
+Axiom returns **allow** (0) when the required checks pass, **deny** (2) on a
+violation or **defer** (3) when required evidence is missing or inconclusive.
+
+## What symbolic AI can guarantee beyond tests
+
+When an agent writes both a patch and its tests, the same mistaken assumption
+can slip into both. Suppose the agent starts a worker with
+`if active <= limit: active += 1`. With a limit of two, tests for `0 → 1` and
+`1 → 2` pass. What happens when the pool is already full?
+
+Write the requirement independently of the patch. **One atomic update must
+keep the active count at or below the limit.** In this symbolic proof, `limit`
+stands for any positive integer and `active` for any count from zero through
+that limit.
+
+For a `defproof`, Axiom first asks the Z3 solver whether the assumptions can
+hold at all. It then asks whether any allowed step could produce `next > limit`.
+If Z3 proves that no such step exists, the rule holds for every input in the
+model.
+
+| Agent's guard | Result for one atomic step |
+| --- | --- |
+| `active <= limit` | **Deny** (2). One counterexample is `active = 1`, `limit = 1`, `next = 2`. |
+| `active < limit` | **Allow** (0). The count stays within the limit even when the pool is full. |
+
+<details>
+<summary>Run the proof and change the guard</summary>
+
+Use the [source checkout](#from-source-zero-jvm-zero-quicklisp) with
+[Z3](https://github.com/Z3Prover/z3/releases) on your `PATH`. The `v0.2.0`
+binary predates `prove`. From the repository root, run the following.
+
+```sh
+mkdir -p .cache
+cat > .cache/worker-limit.axl <<'AXL'
+(let [can-start [:<= :active :limit]]
+  (defproof "synth-worker-limit"
+    :sorts {:active :int :limit :int :next :int}
+    :premise [:and [:> :limit 0] [:>= :active 0] [:<= :active :limit]
+               [:= :next [:ite can-start [:+ :active 1] :active]]]
+    :conclusion [:<= :next :limit]))
+AXL
+./scripts/axiom prove --input .cache/worker-limit.axl --format json
+```
+
+The first run exits 2. Look for `counterexample-found` and the values in
+`declarations[0].model`. Change only the first line of the file to
+`(let [can-start [:< :active :limit]]` and rerun the last command. The same
+property now returns `proved` (exit 0).
+
+</details>
+
+**The guarantee depends on how faithfully the model describes the code.**
+Axiom doesn't automatically translate the agent's source into a proof. If
+two workers can check the count before either increments it, the atomicity
+assumption fails. Review how the code enforces it, turn the counterexample
+into a regression test, and check [execution traces](examples/circuit-breaker/README.md)
+for concurrent starts.
 
 ## Two green pytest runs. One missing regression test.
 
@@ -265,10 +324,18 @@ modes and 1 verified clean baseline:
 ## How Axiom Works
 
 Axiom ships as a native Common Lisp (SBCL) binary. Its `.axl` language defines
-contracts, tasks and invariants. The Nomos rules subsystem uses stratified
-Datalog and three-valued Kleene $K_3$ logic to distinguish missing evidence
-from a demonstrated violation. Python is only needed for the optional pytest
-integration.
+contracts, tasks and invariants. The optional pytest integration uses Python.
+
+The Nomos rules subsystem uses stratified Datalog and three-valued Kleene
+$K_3$ logic to distinguish missing evidence from a demonstrated violation.
+In the [access control example](examples/agent-benchmark/scenarios/06-cross-tenant-authz-leak.axl),
+the unit tests pass. Axiom still derives `tenant-leak` from a recorded grant
+on request `req-2` because the actor and resource belong to different tenants.
+
+For formal proofs, Axiom compiles the property to SMT-LIB and runs Z3 through
+a separate adapter. To require a live proof before accepting an agent's work,
+add a `:formal-proof` obligation to the harness and pass
+`--z3 PATH --require-z3-version X.Y.Z` to `evaluate` or `agent-gate`.
 
 ```mermaid
 flowchart LR
@@ -286,6 +353,7 @@ All machine-readable commands support `--format edn` (default) and `--format jso
 
 | Area | Commands | Purpose |
 | --- | --- | --- |
+| Symbolic checks | `prove`, `check-relation` | Prove properties with Z3 or check coverage and invariants over a finite table |
 | Meta-harness & Nomos | `lang-spec`, `scaffold`, `validate`, `evaluate`, `status`, `next`, `explain`, `query`, `macroexpand`, `lower-v1` | Author, validate, plan, query, and evaluate `.axl` harnesses and Spec-0001 `.edn` scenarios |
 | Agent & test bridges | `ingest`, `agent-gate` | Parse JUnit XML, `go test -json`, and JSONL traces into digested events; emit prompt-escape-safe stop-gate decisions |
 | Local observations | `observe-git`, `digest`, `run` | Capture symlink-safe Git state, raw-byte SHA-256 artifact digests, and pinned bounded probes |
@@ -296,8 +364,8 @@ All machine-readable commands support `--format edn` (default) and `--format jso
 **Deterministic exit codes:**
 
 - `0` — `:allow`, valid schema/report, or valid replay
-- `2` — `:deny` (policy, invariant, or test obligation violated)
-- `3` — `:defer` (missing, stale, incomplete, or untrusted observations/evidence)
+- `2` — `:deny` (violated obligation, counterexample, or impossible proof premise)
+- `3` — `:defer` (missing, stale, incomplete, or untrusted evidence, or solver `unknown`)
 - `4` — Invalid input (malformed EDN/AXL, non-stratified negation, missing/bad CLI flags)
 - `5` — Operational failure (tampered ledger/bundle, incomplete provider pagination, subprocess timeout)
 
@@ -306,9 +374,10 @@ All machine-readable commands support `--format edn` (default) and `--format jso
 - **No consumer code as policy:** Policies and `.axl` modules execute inside a
   step-bounded pure interpreter (`*read-eval* nil`, zero host `eval`, zero I/O,
   zero FFI).
-- **Evidence is not formal proof:** Passing tests, simulations, property
-  campaigns, and bounded trace invariants verify explicit declared obligations
-  for observed executions—they do **not** establish universal formal correctness.
+- **Tests and trace rules** cover observed executions. A successful `defproof`
+  covers the stated property for all inputs satisfying its premises.
+  Axiom rejects impossible premises (`deny`), defers on solver `unknown` and
+  treats timeouts as operational failures. None of these outcomes grants approval.
 - **Tamper-evident, not tamper-proof:** `axiom replay` verifies SHA-256 hash
   chains and snapshots across the local SQLite WAL ledger, but cannot stop a
   local superuser from rewriting disk state outside Axiom's trust boundary.
@@ -325,4 +394,5 @@ All machine-readable commands support `--format edn` (default) and `--format jso
 - [Agent Workflow Bridges Spec (0009 — Verified)](specs/0009-agent-workflow-bridges/requirements.md) & [Verification Record](specs/0009-agent-workflow-bridges/verification.md)
 - [Agent Verification Benchmark Spec (0010)](specs/0010-agent-verification-benchmark/requirements.md) & [10-Scenario Benchmark](examples/agent-benchmark/README.md)
 - [Pytest Guard](integrations/pytest/README.md) & [Test Retention Spec (0011)](specs/0011-pytest-retention/requirements.md)
+- [Formal Proofs and Relation Tables (0012)](specs/0012-formal-proofs-and-relations/design.md) & [Verification Record](specs/0012-formal-proofs-and-relations/verification.md)
 - [Changelog](CHANGELOG.md), [Contributing Guide](CONTRIBUTING.md), [Contributor Instructions](AGENTS.md), & [MIT License](LICENSE)
