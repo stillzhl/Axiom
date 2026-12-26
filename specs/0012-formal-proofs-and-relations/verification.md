@@ -52,3 +52,11 @@ Command: `AXIOM_Z3_BIN=<path-to-z3-4.13.3> ./scripts/check` (exit `0`, SBCL `2.2
 - `rg -in 'with-open-file|\(open |probe-file|delete-file|\(load |uiop:|sb-ext:|intern|read-from-string' src/relation.lisp src/smt.lisp src/logic.lisp src/axl.lisp src/harness.lisp`: 0 matches.
 - `rg -i` scan for consumer-specific repository/protocol identifiers across `src stdlib test scripts specs/0012-formal-proofs-and-relations examples/formal-meta-capabilities`: 0 matches. *(Note: the live Z3 binary path was passed only via the `AXIOM_Z3_BIN` environment variable at invocation time; no solver path is hardcoded in repository files.)*
 - `git diff --check`: clean (exit `0`).
+
+## README worker limit example
+
+Running the [README proof](../../README.md#what-symbolic-ai-can-guarantee-beyond-tests)
+with Z3 4.13.3 returned `counterexample-found` (exit `2`) for `active <= limit`.
+The solver found `active = 1`, `limit = 1`, `next = 2`. Changing only the
+`can-start` guard to `active < limit` returned `proved` (exit `0`) for the
+same property under the single atomic update assumption.
