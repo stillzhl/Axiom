@@ -8,6 +8,46 @@ specifications, required runtime/simulation observations, stratified Horn-clause
 invariants, and fault-injection matrices—without ever evaluating arbitrary host
 code as policy.
 
+## Build a language for your project
+
+Start with the [project DSL walkthrough](../examples/project-dsl/README.md).
+The generated file contains both the language definition and a model written
+in it. Keep these in the project repository so reviewers can inspect changes
+to the rules separately from changes to the implementation.
+
+| What the project defines | What Axiom checks |
+| --- | --- |
+| A verb such as `reserve` expressed as a pure `defn` returning a transition | An integer bound with `defproof` and a reachable change with `defwitness` |
+| A finite set of cases and the expected relation between inputs and outputs | Missing cases and concrete disagreements with `defrelation` |
+| A deterministic system with explicit rejections and named traces | Every state/input response, successor and required or forbidden trace with `defsystem` |
+| Recorded events and the facts they imply | Derived goals and trace invariants with `defrule` and `definvariant` |
+| Which checks a task requires | The combined verdict with `defharness`, `deftask` and `defobligation` |
+
+Use `defn` to build data from evaluated arguments. Use `defmacro` when the
+language needs to transform unevaluated syntax, as in the [circuit breaker
+example](../examples/circuit-breaker/02-buggy-half-open-deny.axl). Keep the
+expected behavior independent of observation data. Pass external inputs
+explicitly with `--blob name=path` to `evaluate`, `agent-gate` or `prove`.
+AXL reads the supplied text from `(get-in *inputs* ["name" :text])`.
+
+### Review what was checked
+
+Use `--format markdown` on `evaluate` for a v2 harness or on `prove` for a
+formal declaration or suite. Both keep their normal exit codes. The
+[worked example](../examples/project-dsl/README.md#review-the-proof) includes
+a short argument for each branch of a worker pool update.
+
+- The report uses the evaluated expressions. Check the assumptions first.
+  A weaker conclusion or a narrower premise may make the wrong claim easy
+  to prove. Expressions without a readable shorthand retain their AXL form.
+- A proof asks whether **any** allowed case violates the conclusion. A
+  witness asks whether **one** case satisfies it. A negative control asks
+  for a counterexample to a deliberately false property.
+- Check the observed domain and any failing row separately. For the same
+  inputs and solver, match the decision ID or proof report digest with JSON.
+  With no solver or saved evidence, a harness still shows its unchecked
+  claims. A live gate needs an explicit solver path and version pin.
+
 ## Architecture & Pure-Core Boundary
 
 The Common Lisp runtime strictly enforces Axiom's trust split:
@@ -25,6 +65,7 @@ The Common Lisp runtime strictly enforces Axiom's trust split:
     `max-macro-depth = 64`, `max-call-depth = 64`, `max-eval-depth = 512`)
     lowering modules strictly to Canonical v1 data (`check-strict-data!`).
   - `logic.lisp`: Kleene $K_3$ 3-valued stratified Datalog engine.
+  - `system.lisp`: finite deterministic model comparison and trace replay.
   - `harness.lisp`: `:schema/version 2` validator, `:auto` digest binding, claim
     quarantine, obligation evaluator, counterexample explainer, query engine,
     Spec-0001 lowering, templates (`scaffold`), and machine-readable catalog
@@ -50,22 +91,23 @@ Introspect the live schema, forms, and bounds directly from the binary:
 ### Bounded Interpreter Forms & Pure Builtins
 
 - **Special forms**: `quote`, `quasiquote` (with `~expr` unquote and `~@expr`
-  unquote-splicing), `if`, `do`, `let`, `fn`, `def`, `defmacro`, `cond`, `and`,
-  `or`, `when`, `case`.
+  unquote-splicing), `if`, `do`, `let`, `fn`, `def`, `defn`, `defmacro`, `cond`,
+  `and`, `or`, `for`, `macroexpand-1`, `macroexpand`.
 - **Pure builtins**: `+`, `-`, `*`, `=`, `not=`, `<`, `<=`, `>`, `>=`, `not`,
   `nil?`, `boolean?`, `integer?`, `string?`, `keyword?`, `symbol?`, `vector?`,
   `list?`, `set?`, `map?`, `coll?`, `seq?`, `empty?`, `count`, `first`,
   `second`, `rest`, `nth`, `conj`, `assoc`, `dissoc`, `get`, `get-in`,
   `contains?`, `keys`, `vals`, `merge`, `into`, `concat`, `vec`, `set`,
-  `map`, `filter`, `reduce`, `some`, `every?`, `str`, `subs`, `starts-with?`,
-  `ends-with?`, `name`, `namespace`, `keyword`, `symbol`, `sha256`.
+  `map`, `mapcat`, `range`, `filter`, `reduce`, `some`, `every?`, `str`, `subs`,
+  `starts-with?`, `ends-with?`, `name`, `namespace`, `keyword`, `symbol`,
+  `canonical-digest`, `json-parse`, `sha256-text`, `error`.
 
 ### Standard Meta-Harness DSL (`stdlib/prelude.axl`)
 
 - `(defspec id revision status & kvs)` — declares a versioned specification
   unit (`:verified`, `:draft`, etc.).
 - `(defobligation id kind & kvs)` — declares a requirement under one of the
-  **7 obligation kinds**:
+  **10 obligation kinds**:
   1. `:test-suite` — bounded unit/integration test suite run evidence.
   2. `:simulation` — deterministic simulation suite profile & pass count.
   3. `:property` — property-based / fuzzing campaign evidence.
@@ -74,19 +116,70 @@ Introspect the live schema, forms, and bounds directly from the binary:
   5. `:trace-invariant` — safety invariant evaluated over recorded trace facts.
   6. `:horn-goal` — derived goal queried under the $K_3$ logic engine.
   7. `:model-check` — bounded state-space model check evidence.
-- `(deffault-matrix id & kvs)` — expands fault scenarios cleanly (e.g.,
+  8. `:formal-proof` — one `:declaration` or a `:suite` of proofs, witnesses
+     or negative controls. A live gate requires a pinned Z3 version.
+  9. `:relation-table` — check a `:relation` over inline `:rows` or rows
+     from an `:observation-kind` event. The model fixes the required cases.
+  10. `:finite-system` — compare a closed `:system` with a separately
+      recorded candidate model from the named `:observation-kind`.
+- `(defproof id & opts)`, `(defwitness id & opts)` and `(defmutant id & opts)`
+  declare a property to prove, a reachable example or a deliberately false
+  property. Group them with `(defformal-suite id :declarations [...])`.
+- `(defrelation id & opts)` defines finite domains, typed observations and
+  invariants. See the [operator and type reference](../specs/0012-formal-proofs-and-relations/design.md)
+  before sharing expressions between proof and relation checks.
+- `(deffault-matrix prefix opts)` — expands fault scenarios cleanly (e.g.,
   generating `:fault-matrix` obligations from parameterized dimensions such as
   partitions, restarts, and message reorderings).
 - `(deftask id & kvs)` — binds specifications, changed file scopes, and
   obligations to candidate changes.
-- `(defrule id & kvs)` / `(definvariant id & kvs)` — defines logic rules
-  (`:head`, `:body`, `:strata`) and `:forall` quantified safety invariants
-  yielding concrete counterexamples on violation.
+- `(defrule name head :- body...)` and `(definvariant name expr & opts)`
+  define logic rules and safety invariants over observed facts.
 - `(defgate id & kvs)` — binds pre-merge / task policy gates.
 - `(defharness project-id & kvs)` — constructs a normalized `:schema/version 2`
   meta-harness map (supports `:digest :auto` for deterministic input digests).
 - `(lower-v1-scenario m)` — lowers declarative `.axl` structures directly to
   Spec-0001 v1 candidate/world EDN.
+
+### Specify the system before collecting observations
+
+Start with `axiom scaffold --template system-completeness --project-id synth-service`.
+The [example](../examples/system-completeness/README.md) supplies a complete
+contract, model producer, C4 ownership map and replay diagrams.
+
+- `defsystem` takes a map with `:initial`, `:states`, `:inputs`, `:outputs`,
+  `:behavior` and `:requirements`. Each vocabulary is a nonempty vector of
+  distinct nonblank strings. Each `on-state` group expands its `responds`
+  clauses into rows of `[state input reply next]`. Omitting the successor
+  preserves state. `(rejects input)` uses the reply `"rejected"`.
+- Every declared state/input pair must have exactly one rule, including
+  unreachable pairs. Give each `must-run` or `must-not-run` a unique name,
+  a nonempty ordered vector of `[input reply]` pairs and an optional
+  `:end state`. Supply at least one such requirement. Every trace starts
+  at the candidate initial state, which is also checked separately.
+- `(system-gate project-id system (get *inputs* "model"))` builds a v2
+  harness with one task. Supply `--blob model=FILE` as JSON
+  `[initial, [[state,input,reply,next], ...]]`. In a larger harness, use
+  `(defobligation "behavior" :finite-system :system service :observation-kind :system/model)`
+  and record one model in that observation's `:rows` vector. Require the
+  obligation on the relevant tasks alongside any proofs or tests.
+- Malformed, repeated and out-of-domain transitions are invalid. A known
+  mismatch or trace violation denies. Missing models, missing transitions
+  and observations marked incomplete defer in the absence of violations.
+  An absent step cannot rule out a forbidden word. An earlier mismatched
+  reply can. The remainder is then unchecked in that trace.
+- Each system permits at most 4,096 state/input pairs, 4,096 total trace
+  steps and 256 characters per label. General reader and AXL limits also
+  apply. `validate` checks structure. `evaluate` checks the candidate and
+  the trace requirements.
+
+Within the declared deterministic, atomic model, equal starts and identical
+transition functions imply agreement for every finite input sequence.
+Induct on its length. The empty run starts in the same state. From equal
+states the next input gives the same reply and successor, so the induction
+continues. A declaration can still omit a real input, effect or interleaving.
+Review the contract and observation producer separately from candidate
+changes. An architecture map can help locate those review boundaries.
 
 ## Kleene $K_3$ Stratified Logic, Open-World Guards & Quarantine
 
@@ -100,7 +193,7 @@ Introspect the live schema, forms, and bounds directly from the binary:
   must match observed domain facts declared under `:required-observations`. If
   required domain facts are absent, the verdict is `:defer` (`:missing-domain-observations`,
   exit `3`) rather than vacuously `:allow`.
-- **Claim Quarantine**: events typed `:claim` are retained in
+- **Claim Quarantine**: events typed `:claim-asserted` are retained in
   `:quarantined-claims` for auditability and **never** discharge obligations,
   fault-matrix cells, or logic rules.
 - **Fault Matrices & Proof Trees**: violations of `:invariant` rules or

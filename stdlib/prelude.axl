@@ -181,3 +181,59 @@
     (if (contains? base :declarations)
         (assoc base :declarations (vec (get base :declarations)))
         base)))
+
+;;; Finite systems. State groups expand into exact [state input output next]
+;;; rows. Omit the successor only when the operation preserves the state.
+(defn responds [input output & successor]
+  (cond
+    (empty? successor) [input output]
+    (= 1 (count successor)) [input output (first successor)]
+    :else (error "responds takes at most one successor state")))
+
+(defn rejects [input]
+  (responds input "rejected"))
+
+(defn on-state [state & responses]
+  (if (empty? responses)
+      (error "on-state requires at least one response")
+      (for [r responses]
+        (if (and (vector? r) (or (= 2 (count r)) (= 3 (count r))))
+            [state (first r) (second r) (if (= 2 (count r)) state (nth r 2))]
+            (error "Expected [input output] or [input output next-state]")))))
+
+(defn system-requirement [id kind trace opts]
+  (let [base {:id id :kind kind :trace trace}]
+    (cond
+      (empty? opts) base
+      (and (= 2 (count opts)) (= :end (first opts))) (assoc base :end (second opts))
+      :else (error "A trace accepts only an optional :end state"))))
+
+(defn must-run [id trace & opts]
+  (system-requirement id :possible trace opts))
+
+(defn must-not-run [id trace & opts]
+  (system-requirement id :forbidden trace opts))
+
+(defn defsystem [spec]
+  (if (and (map? spec) (not (contains? spec :transitions))
+           (vector? (:behavior spec))
+           (every? (fn [group] (and (vector? group) (not (empty? group))))
+                   (:behavior spec)))
+      (assoc (dissoc spec :behavior) :transitions
+             (mapcat (fn [group] group) (:behavior spec)))
+      (error "defsystem requires :behavior with nonempty on-state groups")))
+
+;;; The model blob can supply candidate data only. The reviewed contract
+;;; determines all required cases, including those absent from the blob.
+(defn system-gate [project-id system model-blob]
+  (defharness project-id
+    :specs [(defspec "system" "r1" :accepted)]
+    :tasks [(deftask "check-system" :spec "system" :scope #{"src/"}
+              :obligations #{"behavior"})]
+    :obligations [(defobligation "behavior" :finite-system
+                    :system system :observation-kind :system/model)]
+    :events (if model-blob
+              [{:id "candidate" :type :observation-recorded
+                :payload {:kind :system/model
+                          :rows [(json-parse (:text model-blob))]}}]
+              [])))

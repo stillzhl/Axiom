@@ -9,6 +9,7 @@ needs_build() {
     return 0
   fi
   if [ "$ROOT/build.lisp" -nt "$BIN" ] || \
+     [ "$ROOT/examples/system-completeness/service.axl" -nt "$BIN" ] || \
      [ "$ROOT/stdlib/prelude.axl" -nt "$BIN" ] || \
      [ "$ROOT/resources/axiom/run-registry.edn" -nt "$BIN" ]; then
     return 0

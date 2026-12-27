@@ -1,0 +1,31 @@
+{
+  "project": "synth-service",
+  "obligation": "behavior",
+  "system": {
+    "name": "Write authority service",
+    "purpose": "Decides who can write during recovery and handover."
+  },
+  "container": {
+    "name": "Authority engine",
+    "technology": "Python · in memory",
+    "purpose": "Processes one request at a time and returns a reply and the next state."
+  },
+  "components": [
+    {
+      "name": "Recovery controller",
+      "purpose": "Stops, restarts and promotes the service.",
+      "caller": "Recovery supervisor",
+      "relationship": "Drives recovery",
+      "inputs": ["crash", "reboot", "promote"],
+      "symbol": "recovery"
+    },
+    {
+      "name": "Write guard",
+      "purpose": "Allows only the current owner to write.",
+      "caller": "Storage client",
+      "relationship": "Requests writes",
+      "inputs": ["oldWrite", "newWrite"],
+      "symbol": "write_guard"
+    }
+  ]
+}

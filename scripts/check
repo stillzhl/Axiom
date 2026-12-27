@@ -531,13 +531,13 @@ for triple in \
 done
 
 ./scripts/axiom lang-spec --format json > "$lang_spec_out"
-for tpl in distributed-systems default state-machine api-authz db-migration; do
+for tpl in distributed-systems default state-machine api-authz db-migration project-dsl system-completeness; do
   ./scripts/axiom scaffold --template "$tpl" --project-id "synth-tpl-$tpl" > "$tpl_scaffold"
   ./scripts/axiom validate --input "$tpl_scaffold" >/dev/null
   grep -Fq "\"$tpl\"" "$lang_spec_out" \
     || { printf 'lang-spec: missing scaffold template "%s"\n' "$tpl" >&2; exit 1; }
 done
-printf '0009 scaffold templates: all 5 templates validated and enumerated in lang-spec\n'
+printf '0009 scaffold templates: all templates validated and enumerated in lang-spec\n'
 
 sh -n integrations/claude-code/stop-hook.sh
 AXIOM_BIN=./scripts/axiom AXIOM_HARNESS=examples/circuit-breaker/03-verified-allow.axl \
@@ -810,3 +810,13 @@ else
   printf '0012 live Z3 prove gate skipped: z3 binary not configured (set AXIOM_Z3_BIN or install z3 on PATH)\n'
 fi
 printf '0012 gates: all formal proofs, grounded logic, and relation-table checks green\n'
+
+if command -v python3 >/dev/null 2>&1; then
+  printf 'running the 0013 project DSL scaffold checks\n'
+  python3 -I test/test_project_dsl.py
+  printf 'running the 0015 finite system and architecture checks\n'
+  python3 -I test/test_system_completeness.py
+  python3 -I test/test_system_architecture.py
+else
+  printf '0013 and 0015 CLI checks skipped: python3 unavailable\n'
+fi

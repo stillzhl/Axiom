@@ -1,7 +1,7 @@
 ;;;; Unified Axiom CLI entrypoint (axiom.cli) for Specs 0001-0007.
 ;;;; Dispatches read-only v1/v2 evaluation, SQLite replay/bundles, Git/Runner/
 ;;;; GitHub observations, enforced Gate publication, guarded Supervisor execution,
-;;;; and Spec 0007 .axl meta-harness subcommands with --format edn|json.
+;;;; and .axl meta-harness commands with EDN, JSON and optional Markdown reviews.
 
 (in-package #:axiom.cli)
 
@@ -19,6 +19,7 @@
     "message" (axv:make-ax-str
                (concatenate 'string
                             "axiom {validate|evaluate|status|next} --input SCENARIO.edn"
+                            " | axiom evaluate --input HARNESS.axl [--format edn|json|markdown]"
                             " | axiom explain --input SCENARIO.edn [--decision DECISION_ID]"
                             " | axiom replay --ledger LEDGER.db [--through SEQ]"
                             " | axiom replay --bundle BUNDLE.edn"
@@ -72,7 +73,7 @@
                (concatenate 'string
                             "axiom {macroexpand|lower-v1} --input MODULE.axl"
                             " | axiom query --input MODULE.axl --goal EXPR"
-                            " | axiom scaffold [--template distributed-systems|default|state-machine|api-authz|db-migration] [--project-id ID]"
+                            " | axiom scaffold [--template distributed-systems|default|state-machine|api-authz|db-migration|project-dsl|system-completeness] [--project-id ID]"
                             " | axiom lang-spec")))))
 
 (defun usage-0009 ()
@@ -97,7 +98,7 @@
     "message" (axv:make-ax-str
                (concatenate 'string
                             "axiom prove --input PATH [--blob name=path ...] [--z3 PATH]"
-                            " [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json]"
+                            " [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json|markdown]"
                             " | axiom check-relation --model PATH --rows PATH [--format edn|json]")))))
 
 (defconstant +max-blob-bytes+ 4194304)
@@ -207,7 +208,7 @@
         (axr:read-strict-data txt))))
 
 (defun extract-format-flag (args)
-  "Splits `--format edn|json` out of ARGS. Returns (VALUES format-kw clean-args ok-p)."
+  "Split --format out of ARGS. Dispatch checks command-specific formats."
   (let ((fmt nil)
         (rest-args nil)
         (cur args))
@@ -221,6 +222,7 @@
                      (cond
                        ((string= v "edn") (setf fmt :edn))
                        ((string= v "json") (setf fmt :json))
+                       ((string= v "markdown") (setf fmt :markdown))
                        (t (return-from extract-format-flag (values nil nil nil))))))
                  (push item rest-args)))
     (values (or fmt :edn) (nreverse rest-args) t)))
@@ -339,7 +341,7 @@
               (values 0 (axv:ax-map-of "valid?" axv:+true+ "mode" (axv:kw "offline-advisory"))))))
       (usage)))
 
-(defun cmd-evaluate (operands)
+(defun cmd-evaluate (operands fmt)
   (multiple-value-bind (opts multis ok-p)
       (parse-multi-flag-pairs operands
                               '("--input" "--z3" "--require-z3-version" "--timeout-ms" "--max-steps")
@@ -359,20 +361,25 @@
                (solve-fn (when (and (axh:is-v2-harness-p val) z3-path)
                            (axh:validate-harness! (axh:bind-auto-digests val))
                            (build-cli-solve-fn! z3-path req-ver tmo)))
-               (dec (if (axh:is-v2-harness-p val)
-                        (axh:evaluate-harness val
-                                              :solve-fn solve-fn
-                                              :z3-version req-ver
-                                              :blob-digests (when (plusp (axv:ax-count blob-digests))
-                                                              blob-digests))
-                        (axk1:evaluate val)))
+               (dec (cond
+                      ((axh:is-v2-harness-p val)
+                       (axh:evaluate-harness val
+                                             :solve-fn solve-fn
+                                             :z3-version req-ver
+                                             :blob-digests (when (plusp (axv:ax-count blob-digests))
+                                                             blob-digests)))
+                      ((eq fmt :markdown)
+                       (axv:invalid! "Markdown evaluation requires a v2 harness" nil))
+                      (t (axk1:evaluate val))))
                (res (axv:ax-map-get-kw dec "result"))
                (code (cond
                        ((axv:kw-is res nil "allow") 0)
                        ((axv:kw-is res nil "deny") 2)
                        ((axv:kw-is res nil "operational") 5)
                        (t 3))))
-          (values code dec))))))
+          (if (eq fmt :markdown)
+              (values code (axreview:harness-markdown val dec) t)
+              (values code dec)))))))
 
 (defun cmd-status (operands)
   (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
@@ -1230,7 +1237,7 @@
            (axsmt:validate-suite! suite))))
     (t (axv:invalid! "Formal proof input must contain :declarations or :kind" nil))))
 
-(defun cmd-prove (operands)
+(defun cmd-prove (operands fmt)
   (multiple-value-bind (opts multis ok-p)
       (parse-multi-flag-pairs operands
                               '("--input" "--z3" "--require-z3-version" "--timeout-ms" "--max-steps")
@@ -1258,7 +1265,9 @@
                                           :timeout-ms tmo
                                           :admission-p nil))
                (code (axv:ax-int-val (axv:ax-map-get-kw rep "exit-code"))))
-          (values code rep))))))
+          (if (eq fmt :markdown)
+              (values code (axreview:proof-markdown suite rep) t)
+              (values code rep)))))))
 
 (defun cmd-check-relation (operands)
   (let ((opts (parse-flag-pairs operands '("--model" "--rows"))))
@@ -1296,10 +1305,13 @@
     (handler-case
         (let ((command (first clean-args))
               (operands (rest clean-args)))
+          (when (and (eq fmt :markdown)
+                     (not (member command '("evaluate" "prove") :test #'equal)))
+            (axv:invalid! "Markdown is available for evaluate and prove" nil))
           (multiple-value-bind (ex out raw?)
               (cond
                 ((string= command "validate") (cmd-validate operands))
-                ((string= command "evaluate") (cmd-evaluate operands))
+                ((string= command "evaluate") (cmd-evaluate operands fmt))
                 ((string= command "status") (cmd-status operands))
                 ((string= command "next") (cmd-next operands))
                 ((string= command "explain") (cmd-explain operands))
@@ -1321,7 +1333,7 @@
                 ((string= command "lang-spec") (cmd-lang-spec operands))
                 ((string= command "ingest") (cmd-ingest operands))
                 ((string= command "agent-gate") (cmd-agent-gate operands))
-                ((string= command "prove") (cmd-prove operands))
+                ((string= command "prove") (cmd-prove operands fmt))
                 ((string= command "check-relation") (cmd-check-relation operands))
                 (t (usage)))
             (values ex out fmt raw?)))
@@ -1336,6 +1348,7 @@
   (multiple-value-bind (exit-code out fmt raw?) (dispatch-command args)
     (let ((rendered (cond
                       ((and raw? (stringp out)) out)
+                      ((eq fmt :markdown) (axreview:diagnostic-markdown out))
                       ((eq fmt :json) (axc:json-str out))
                       (t (axc:edn-str out)))))
       (write-string rendered output-stream)

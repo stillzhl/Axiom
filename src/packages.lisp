@@ -108,6 +108,11 @@
    #:query-harness #:lower-harness-to-v1 #:scaffold-template #:lang-spec-value
    #:project-agent-gate))
 
+(defpackage #:axiom.review
+  (:nicknames #:axreview)
+  (:use #:cl)
+  (:export #:harness-markdown #:proof-markdown #:diagnostic-markdown))
+
 (defpackage #:axiom.ingest
   (:nicknames #:axing)
   (:use #:cl)

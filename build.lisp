@@ -52,7 +52,9 @@
                     "src/logic.lisp"
                     "src/relation.lisp"
                     "src/smt.lisp"
+                    "src/system.lisp"
                     "src/harness.lisp"
+                    "src/review.lisp"
                     "src/ingest.lisp"
                     "src/git.lisp"
                     "src/runner.lisp"
@@ -82,6 +84,8 @@
           (registry-sym (find-symbol "*EMBEDDED-RUN-REGISTRY-EDN*" "AXIOM.ADAPTERS.RUNNER"))
           (toplevel-sym (find-symbol "TOPLEVEL" "AXIOM.CLI")))
       (setf (symbol-value prelude-sym) (slurp-utf8 "stdlib/prelude.axl"))
+      (setf (symbol-value (find-symbol "*SYSTEM-TEMPLATE*" "AXIOM.HARNESS"))
+            (slurp-utf8 "examples/system-completeness/service.axl"))
       (setf (symbol-value registry-sym) (slurp-utf8 "resources/axiom/run-registry.edn"))
       (sb-ext:save-lisp-and-die out-arg
                                 :toplevel (symbol-function toplevel-sym)

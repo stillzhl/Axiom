@@ -17,7 +17,9 @@
                  "src/logic.lisp"
                  "src/relation.lisp"
                  "src/smt.lisp"
+                 "src/system.lisp"
                  "src/harness.lisp"
+                 "src/review.lisp"
                  "src/ingest.lisp"
                  "src/git.lisp"
                  "src/runner.lisp"
@@ -55,6 +57,9 @@
       (load fasl :verbose nil :print nil)))
   (setf (symbol-value (find-symbol "*EMBEDDED-PRELUDE-AXL*" "AXIOM.AXL"))
         (uiop:read-file-string (merge-pathnames #P"stdlib/prelude.axl" root-dir) :external-format :utf-8))
+  (setf (symbol-value (find-symbol "*SYSTEM-TEMPLATE*" "AXIOM.HARNESS"))
+        (uiop:read-file-string (merge-pathnames #P"examples/system-completeness/service.axl" root-dir)
+                               :external-format :utf-8))
   (setf (symbol-value (find-symbol "*EMBEDDED-RUN-REGISTRY-EDN*" "AXIOM.ADAPTERS.RUNNER"))
         (uiop:read-file-string (merge-pathnames #P"resources/axiom/run-registry.edn" root-dir) :external-format :utf-8)))
 

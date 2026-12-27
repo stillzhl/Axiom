@@ -16,6 +16,8 @@ subprocesses, or host `eval`) and explicit side-effecting adapters.
 | `src/kernel-v1.lisp` | `axiom.kernel-v1` | Spec `0001` offline kernel (`validate`, `evaluate`, `status`, `next`, `explain`) |
 | `src/axl.lisp` | `axiom.axl` | Step-bounded pure `.axl` Lisp interpreter & hygienic macroexpander lowering to Canonical v1 data |
 | `src/logic.lisp` | `axiom.logic` | Stratified Kleene $K_3$ 3-valued Datalog engine with open-world non-vacuity and taint propagation |
+| `src/system.lisp` | `axiom.system` | Checks total deterministic finite models and replays required and forbidden traces |
+| `src/review.lisp` | `axiom.review` | Renders checked obligations as Markdown, including state and simulation diagrams |
 | `src/harness.lisp` | `axiom.harness` | `:schema/version 2` meta-harness validator, `:auto` digests, quarantine, `query`, `lower-v1`, `scaffold`, `lang-spec` |
 | `src/git.lisp` | `axiom.git` | Pure Git observation schema, symlink-escape classification, and path safety |
 | `src/runner.lisp` | `axiom.runner` | Pinned command registry schema, typed slot validation, shell-metacharacter rejection |

@@ -1,0 +1,432 @@
+;;;; Human review of validated AXL and the decision from the same evaluation.
+;;;; The formatter never solves a query or decides whether to admit a task.
+(in-package #:axiom.review)
+
+(defun field (object key)
+  (let ((value (axv:ax-map-get-kw object key)))
+    (unless (axv:ax-nil-p value) value)))
+
+(defun items (value)
+  (when (axv:ax-vec-p value)
+    (coerce (axv:ax-vec-items value) 'list)))
+
+(defun label (value)
+  (cond ((axv:ax-str-p value) (axv:ax-str-val value))
+        ((axv:ax-kw-p value) (axv:kw-full-name value))
+        (value (axc:edn-str value))
+        (t "unavailable")))
+
+(defun code (text &key literal)
+  ;; A label or counterexample must never close the span or start a new line.
+  (with-output-to-string (out)
+    (write-char #\` out)
+    (loop for c across text for n = (char-code c) for i from 0
+          do (if (or (< n 32) (<= 127 n 159) (= n 96) (= n 124)
+                     (and literal (or (find c "<>&\\")
+                                      (and (= n 32) (or (zerop i) (= i (1- (length text)))))))
+                     (<= #x200b n #x200f) (<= #x2028 n #x202e)
+                     (<= #x2060 n #x206f) (= n #xfeff))
+                 (format out "\\u~4,'0X" n)
+                 (write-char c out)))
+    (write-char #\` out)))
+
+(defun diagnostic-markdown (error-data)
+  (format nil "# Review unavailable~%~%~A · ~A~%"
+          (code (label (field error-data "error"))) (code (label (field error-data "message")))))
+
+(defun pairs (map)
+  (when (axv:ax-map-p map)
+    (sort (coerce (axv:ax-map-entries map) 'list)
+          #'axc:utf16< :key (lambda (pair) (label (car pair))))))
+
+(defun assignments (map)
+  (code (axv:str-join ", " (loop for (key . value) in (pairs map)
+                                  collect (format nil "~A = ~A" (label key) (axc:edn-str value))))))
+
+(defun form-p (form op nargs)
+  (and (axv:ax-vec-p form) (= (axv:ax-count form) (1+ nargs))
+       (axv:kw-is (aref (axv:ax-vec-items form) 0) nil op)))
+
+(defun arg (form index)
+  (aref (axv:ax-vec-items form) index))
+
+(defun conditional-parts (form)
+  ;; Only shorten (g AND a) OR ((NOT g) AND b) when g is identical.
+  (cond ((form-p form "ite" 3) (rest (items form)))
+        ((form-p form "or" 2)
+         (let ((yes (arg form 1)) (no (arg form 2)))
+           (when (and (form-p yes "and" 2) (form-p no "and" 2)
+                      (form-p (arg no 1) "not" 1)
+                      (axv:ax-equal (arg yes 1) (arg (arg no 1) 1)))
+             (list (arg yes 1) (arg yes 2) (arg no 2)))))))
+
+(defun group-in-logic-p (child parent)
+  (let ((op (first (items child))))
+    (or (conditional-parts child)
+        (axv:kw-is op nil "implies")
+        (axv:kw-is op nil (if (equal parent "and") "or" "and")))))
+
+(defun expression (form &optional nested)
+  "Use readable notation only for recognized shapes. Retain all other AXL."
+  (let* ((parts (items form))
+         (op (when (axv:ax-kw-p (first parts)) (label (first parts))))
+         (branches (conditional-parts form))
+         (infix (and op (cdr (assoc op '(("=" . "=") ("not=" . "≠") ("<=" . "≤")
+                                         (">=" . "≥") ("<" . "<") (">" . ">")
+                                         ("+" . "+") ("-" . "−") ("*" . "×")
+                                         ("implies" . "⇒")) :test #'string=)))))
+    (flet ((group (s) (if nested (format nil "(~A)" s) s)))
+      (cond
+        ((axv:ax-kw-p form) (label form))
+        (branches
+         (group (format nil "if ~A then ~A else ~A"
+                        (expression (first branches) (conditional-parts (first branches)))
+                        (expression (second branches) (conditional-parts (second branches)))
+                        (expression (third branches) (conditional-parts (third branches))))))
+        ((and infix (= 3 (length parts)))
+         (group (format nil "~A ~A ~A" (expression (second parts) t)
+                        infix (expression (third parts) t))))
+        ((and (form-p form "not" 1) (form-p (second parts) "=" 2))
+         (group (format nil "~A ≠ ~A" (expression (arg (second parts) 1) t)
+                        (expression (arg (second parts) 2) t))))
+        ((form-p form "not" 1) (format nil "not (~A)" (expression (second parts))))
+        ((and (member op '("and" "or") :test #'equal) (rest parts))
+         (group (axv:str-join (format nil " ~A " op)
+                              (loop for x in (rest parts)
+                                    collect (expression x (group-in-logic-p x op))))))
+        (t (axc:edn-str form))))))
+
+(defun show-premise (out decl)
+  (let* ((sorts (field decl "sorts"))
+         (vars (pairs sorts))
+         (premise (field decl "premise"))
+         (step (and (form-p premise "and" 2)
+                    (conditional-parts (arg premise 2)))))
+    (when vars
+      (if (every (lambda (p) (axv:kw-is (cdr p) nil "int")) vars)
+          (format out "- **Integer variables** ~A~%"
+                  (code (axv:str-join ", " (mapcar (lambda (p) (label (car p))) vars))))
+          (format out "- **Variable types** ~A~%" (assignments sorts))))
+    (when (field decl "defs")
+      (format out "- **Definitions** ~A~%" (code (axc:edn-str (field decl "defs")))))
+    (if step
+        (format out "- **Assume** ~A~%- **Update** ~A~%"
+                (code (expression (arg premise 1))) (code (expression (arg premise 2))))
+        (format out "- **Assume** ~A~%" (code (expression premise))))))
+
+(defun show-result (out kind result live)
+  (let ((reason (field result "reason"))
+        (model (field result "model")))
+    (cond
+      ((not result) (format out "- **Unchecked.** No result is available for this claim.~%"))
+      ((not live)
+       (format out "- **Recorded evidence** ~A. No live solver run.~%" (code (label reason))))
+      ((and (axv:kw-is kind nil "proof") (axv:kw-is reason nil "proved")
+            (axv:kw-is (field result "verdict") nil "allow"))
+       (format out "- **Proved.** Z3 found a valid case (`sat`) and ruled out every violation under these assumptions (`unsat`).~%"))
+      ((axv:kw-is reason nil "counterexample-found")
+       (format out "- **Disproved.** A permitted case breaks the guarantee.~%"))
+      ((axv:kw-is reason nil "witness-sat")
+       (unless (axv:ax-map-p model) (format out "- **Example found.**~%")))
+      ((axv:kw-is reason nil "unreachable-witness")
+       (format out "- **Unreachable.** No permitted case meets this condition.~%"))
+      ((axv:kw-is reason nil "vacuous-premise")
+       (format out "- **Rejected.** The assumptions have no solution.~%"))
+      ((axv:kw-is reason nil "mutant-falsified")
+       (format out "- **Control passed.** Z3 found a violation of the deliberately false claim.~%"))
+      ((axv:kw-is reason nil "mutant-survived")
+       (format out "- **Control failed.** The deliberately false claim survived.~%"))
+      ((axv:kw-is reason nil "unpinned-solver")
+       (format out "- **Unchecked.** Pin a Z3 version to run this gate.~%"))
+      (t (format out "- **Unresolved** ~A~%" (code (label reason)))))
+    (when (and live (axv:ax-map-p model))
+      (format out "- **~A** ~A~%"
+              (if (axv:kw-is kind nil "witness") "One possible case" "Counterexample")
+              (assignments model)))))
+
+(defun show-phases (out report)
+  (let ((results (items (field report "declarations"))))
+    (when (some (lambda (r) (items (field r "phases"))) results)
+      (format out "~%<details>~%<summary>Inspect solver checks and script digests</summary>~%~%")
+      (format out "| Claim | Check | Result | Script digest |~%| --- | --- | --- | --- |~%")
+      (dolist (result results)
+        (dolist (phase (items (field result "phases")))
+          (format out "| ~A | ~A | ~A | ~A |~%"
+                  (code (label (field result "id"))) (code (label (field phase "phase")))
+                  (code (label (field phase "status"))) (code (label (field phase "script-digest"))))))
+      (format out "~%</details>~%"))))
+
+(defun show-declarations (out suite report)
+  (let* ((decls (if (field suite "declaration") (list (field suite "declaration"))
+                    (items (field suite "declarations"))))
+         (results (items (field report "declarations")))
+         (live (axv:kw-is (field report "mode") nil "formal-proof"))
+         (previous nil))
+    (when (field suite "defs")
+      (format out "Shared definitions ~A~%~%" (code (axc:edn-str (field suite "defs")))))
+    (loop for decl in decls
+          for id = (field decl "id")
+          for kind = (field decl "kind")
+          for result = (pop results)
+          for together = (and previous (axv:kw-is kind nil "witness")
+                              (axv:kw-is (field previous "kind") nil "proof")
+                              (every (lambda (key) (axv:ax-equal (field previous key) (field decl key)))
+                                     '("sorts" "defs" "premise")))
+          do (when (and result (not (axv:ax-equal id (field result "id"))))
+               (axv:operational! "Declaration and result IDs differ" nil))
+             (unless together
+               (format out "~%### ~A~%~%" (code (label id)))
+               (show-premise out decl))
+             (format out "- **~A** ~A~A~%"
+                     (cond ((axv:kw-is kind nil "proof") "Must always hold")
+                           ((axv:kw-is kind nil "witness") "Must be possible")
+                           (t "Negative control"))
+                     (code (expression (field decl "conclusion")))
+                     (if together (format nil " (~A)" (code (label id))) ""))
+             (show-result out kind result live)
+             (setf previous decl))
+    (when live (show-phases out report))))
+
+(defun show-table (out relation report)
+  (let ((found (field report "counterexample")))
+    (format out "**~A of ~A rows received.** ~A~%~%"
+            (label (field report "observed")) (label (field report "expected"))
+            (cond (found "At least one observed result violates a rule.")
+                  ((axv:kw-is (field report "result") nil "allow")
+                   "All declared cases match the rules.")
+                  (t "Coverage is incomplete.")))
+    (when found
+      (format out "**Failed rule** ~A~%~%**Observed row** ~A~%~%"
+              (code (label (field found "rule"))) (assignments (field found "witness"))))
+    (format out "Required inputs~%~%")
+    (loop for (key . values) in (pairs (field relation "domains"))
+          do (format out "- ~A~%" (code (format nil "~A ∈ {~A}" (label key)
+                                                (axv:str-join ", " (mapcar #'axc:edn-str (items values)))))))
+    (format out "~%Rules applied to the observed rows~%~%")
+    (dolist (rule (items (field relation "invariants")))
+      (format out "- ~A requires ~A~%" (code (label (field rule "id")))
+              (code (expression (field rule "assert")))))
+    (format out "~%This check covers only the declared cases and relies on the supplied observations.~%")))
+
+;; Mermaid interprets directives, HTML and its own escape syntax. Only short
+;; identifier-like labels enter a diagram. Map everything else to a numbered
+;; alias, including spaces so that a user label cannot impersonate an alias.
+(defun diagram-label (value aliases)
+  (let ((s (label value)))
+    (if (and (<= 1 (length s) 24)
+             (every (lambda (c) (and (< (char-code c) 128)
+                                     (or (alphanumericp c) (find c "_-")))) s)
+             (alphanumericp (char s 0)))
+        s
+        (or (gethash s aliases)
+            (setf (gethash s aliases) (format nil "Label ~D" (1+ (hash-table-count aliases))))))))
+
+(defun show-state-diagram (out system aliases)
+  (let* ((states (items (field system "states")))
+         (rows (items (field system "transitions")))
+         (edges (remove-if (lambda (row) (axv:ax-equal (arg row 0) (arg row 3))) rows)))
+    (cond
+      ((or (> (length states) 12) (> (length edges) 20))
+       (format out "State diagram omitted above 12 states or 20 state changes. See the table below.~%~%"))
+      (t
+       (format out "Edges show state changes, labeled by input / reply. The table includes unchanged states.~%~%")
+       (format out "```mermaid~%flowchart LR~%")
+       (loop for state in states for i from 0
+             do (format out "    S~D[\"~A\"]~%" i (diagram-label state aliases)))
+       (flet ((node (state) (position state states :test #'axv:ax-equal)))
+         (format out "    Start([\"Initial\"]) --> S~D~%" (node (field system "initial")))
+         (dolist (row edges)
+           (format out "    S~D -->|\"~A / ~A\"| S~D~%"
+                   (node (arg row 0)) (diagram-label (arg row 1) aliases)
+                   (diagram-label (arg row 2) aliases) (node (arg row 3)))))
+       (format out "```~%~%")))))
+
+(defun show-simulation (out steps aliases comparison target)
+  ;; Each message comes from a step returned by the checker. Never synthesize
+  ;; missing steps, even when the contract prescribes a unique continuation.
+  (format out "```mermaid~%sequenceDiagram~%    participant A as Caller~%    participant B as Candidate~%")
+  (format out "    Note over B: Start in ~A~%" (diagram-label (arg (first steps) 0) aliases))
+  (loop for row in steps for i from 1
+        do (format out "    A->>B: ~D. ~A~%    B-->>A: Reply ~A~%    Note over B: Now in ~A~%"
+                   i (diagram-label (arg row 1) aliases) (diagram-label (arg row 2) aliases)
+                   (diagram-label (arg row 3) aliases)))
+  (when target
+    (format out "    Note over A,B: ~A ~A~%" comparison (diagram-label target aliases)))
+  (format out "```~%~%"))
+
+(defun system-text (value)
+  ;; Keep literal backslashes distinct from encoded control characters.
+  (code (label value) :literal t))
+
+(defun show-trace-result (out claim result aliases index)
+  (let* ((forbidden (axv:kw-is (field claim "kind") nil "forbidden"))
+         (reason (field result "reason"))
+         (trace (items (field claim "trace")))
+         (steps (items (field result "steps")))
+         (n (length steps))
+         (end (field claim "end"))
+         (wrong-reply (axv:kw-is reason nil "output-mismatch"))
+         (wrong-end (axv:kw-is reason nil "end-mismatch"))
+         (target (cond (wrong-reply (arg (nth (1- n) trace) 1))
+                       (wrong-end end))))
+    (format out "#### ~A · ~A · ~A~%~%"
+            (system-text (field claim "id")) (if forbidden "Forbidden" "Required")
+            (string-upcase (label (field result "result"))))
+    (when end (format out "The specified final state is ~A. " (system-text end)))
+    (cond
+      ((axv:kw-is reason nil "trace-matched")
+       (format out "The candidate followed the ~A sequence." (if forbidden "forbidden" "required")))
+      (wrong-reply
+       (format out "Step ~D rules out this ~A sequence. The candidate replied ~A instead of ~A."
+               n (if forbidden "forbidden" "required")
+               (system-text (arg (car (last steps)) 2)) (system-text target))
+       (when (< n (length trace))
+         (format out " The simulation stopped here. Later steps remain unchecked in this trace.")))
+      (wrong-end
+       (format out "The replies match, but the candidate ended in ~A." (system-text (field result "end"))))
+      ((axv:kw-is reason nil "missing-transition")
+       (format out "Step ~D has no candidate rule for ~A in ~A."
+               (1+ n) (system-text (arg (nth n trace) 0)) (system-text (field result "end"))))
+      (t (format out "No candidate path was checked.")))
+    (format out "~%~%")
+    (when steps
+      (if (and (<= index 8) (<= n 12))
+          (show-simulation out steps aliases
+                           (if wrong-reply "Trace specifies reply" "Trace specifies final state")
+                           target)
+          (format out "Diagram omitted beyond eight simulations or twelve executed steps. See the table below.~%~%")))
+    (format out "| Step | Input | ~A reply | Candidate reply | Next state |~%| --- | --- | --- | --- | --- |~%"
+            (if forbidden "Forbidden sequence" "Required"))
+    (loop for pair in trace for i from 1 for row = (pop steps)
+          do (format out "| ~D | ~A | ~A | ~A | ~A |~%"
+                     i (system-text (arg pair 0)) (system-text (arg pair 1))
+                     (if row (system-text (arg row 2)) "Unchecked")
+                     (if row (system-text (arg row 3)) "—")))
+    (terpri out)))
+
+(defun show-disagreement (out report)
+  (let ((reason (field report "reason")) (problem (field report "counterexample")))
+    (cond
+      ((axv:kw-is reason nil "transition-mismatch")
+       (let ((expected (field problem "expected")) (actual (field problem "actual")))
+         (format out "**First disagreement** · In ~A, input ~A should return ~A and leave the system in ~A. "
+                 (system-text (field problem "state")) (system-text (field problem "input"))
+                 (system-text (arg expected 0)) (system-text (arg expected 1)))
+         (format out "The candidate returns ~A and ends in ~A.~%~%"
+                 (system-text (arg actual 0)) (system-text (arg actual 1)))))
+      ((axv:kw-is reason nil "initial-mismatch")
+       (format out "**First disagreement** · The initial states differ.~%~%"))
+      ((axv:kw-is reason nil "requirement-violated")
+       (format out "**First disagreement** · See simulation ~A.~%~%" (system-text (field problem "id")))))))
+
+(defun show-system (out system report)
+  (let ((aliases (make-hash-table :test #'equal))
+        (missing (items (field report "missing")))
+        (initial (field report "initial"))
+        (claims (items (field system "requirements")))
+        (results (items (field report "requirements"))))
+    (format out "**~A of ~A transitions supplied.** Required start ~A. Candidate start ~A.~%~%"
+            (label (field report "observed")) (label (field report "expected"))
+            (system-text (field system "initial")) (if initial (system-text initial) "unavailable"))
+    (show-disagreement out report)
+    (when missing
+      (format out "~D missing state/input pair~:P. First missing input ~A in ~A.~%~%"
+              (length missing) (system-text (arg (first missing) 1)) (system-text (arg (first missing) 0))))
+    (when initial
+      (format out "Known reachable candidate states ~A.~%~%"
+              (axv:str-join ", " (mapcar #'system-text (items (field report "reachable"))))))
+    (format out "### Required transitions~%~%")
+    (show-state-diagram out system aliases)
+    (format out "<details>~%<summary>All required transitions</summary>~%~%")
+    (format out "| State | Input | Reply | Next state |~%| --- | --- | --- | --- |~%")
+    (dolist (row (items (field system "transitions")))
+      (format out "| ~{~A~^ | ~} |~%" (mapcar #'system-text (items row))))
+    (format out "~%</details>~%~%### Simulations~%~%")
+    (format out "Simulations start at the candidate’s initial state. A forbidden trace is a violation only when every reply and any specified final state match. Each verdict applies to that exact trace.~%~%")
+    (unless (= (length claims) (length results))
+      (axv:operational! "Requirement and result counts differ" nil))
+    (loop for claim in claims for result in results for i from 1
+          do (unless (axv:ax-equal (field claim "id") (field result "id"))
+               (axv:operational! "Requirement and result IDs differ" nil))
+             (show-trace-result out claim result aliases i))
+    (when (plusp (hash-table-count aliases))
+      (format out "#### Diagram labels~%~%")
+      (dolist (name (sort (loop for k being the hash-keys of aliases collect k) #'axc:utf16<))
+        (format out "- ~A means ~A~%" (gethash name aliases) (code name :literal t)))
+      (terpri out))
+    (format out "**Model boundary** · The check covers the declared deterministic model, including rules for unreachable states. ")
+    (format out "Equal starts and identical transitions imply identical behavior for every finite input sequence. ")
+    (format out "Runtime behavior, atomicity and progress need separate evidence.~%~%")
+    (format out "System digest ~A~%" (system-text (field report "system-digest")))
+    (when initial (format out "~%Candidate digest ~A~%" (system-text (field report "model-digest"))))))
+
+(defun show-solver (out report)
+  (cond ((axv:kw-is (field report "mode") nil "offline-proof-evidence")
+         (format out "Reading saved proof evidence. No solver ran in this evaluation.~%"))
+        ((field report "z3-version")
+         (format out "Pinned solver ~A~%" (code (format nil "Z3 ~A" (label (field report "z3-version"))))))
+        ((field report "version-state")
+         (format out "The solver version is unpinned.~%"))))
+
+(defun show-scope (out)
+  (format out "~%## Review the assumptions~%~%")
+  (format out "A proof covers the stated claim for all assignments satisfying its assumptions. ")
+  (format out "A witness shows one possible case. Check that the code follows the modeled steps ")
+  (format out "and that any required atomicity holds in the implementation.~%~%")
+  (format out "Solver results and digests record what was checked. Independent verification would require a proof certificate.~%"))
+
+(defun proof-markdown (suite report)
+  (with-output-to-string (out)
+    (format out "# Proof review~%~%**~A**~%~%" (string-upcase (label (field report "verdict"))))
+    (show-solver out report)
+    (show-declarations out suite report)
+    (show-scope out)
+    (format out "~%Report digest ~A~%" (code (label (field report "digest"))))))
+
+(defun harness-markdown (harness decision)
+  (with-output-to-string (out)
+    (format out "# Correctness review for ~A~%~%**~A**~%"
+            (code (label (field decision "project/id")))
+            (string-upcase (label (field decision "verdict"))))
+    (when (items (field decision "missing-observations"))
+      (format out "~%Missing observations ~A~%" (code (axc:edn-str (field decision "missing-observations")))))
+    (loop for ob in (items (field harness "obligations"))
+          for result in (items (field decision "obligations"))
+          for id = (field ob "id")
+          for kind = (field ob "kind")
+          for report = (field result "obligation/report")
+          do (unless (axv:ax-equal id (field result "obligation/id"))
+               (axv:operational! "Obligation and result IDs differ" nil))
+             (format out "~%## ~A · ~A~%~%**~A** · ~A~%~%"
+                     (cond ((axv:kw-is kind nil "formal-proof") "Model checks")
+                           ((axv:kw-is kind nil "relation-table") "Observed behavior")
+                           ((axv:kw-is kind nil "finite-system") "Finite system")
+                           (t "Obligation"))
+                     (code (label id)) (string-capitalize (label (field result "obligation/truth")))
+                     (code (label (field result "obligation/reason"))))
+             (cond ((axv:kw-is kind nil "formal-proof")
+                    (show-solver out report)
+                    (show-declarations out (or (field ob "suite") ob) report))
+                   ((axv:kw-is kind nil "relation-table")
+                    (show-table out (field ob "relation") report))
+                   ((axv:kw-is kind nil "finite-system")
+                    (show-system out (field ob "system") report))))
+    (when (items (field decision "invariants"))
+      (format out "~%## Trace invariants~%~%")
+      (dolist (inv (items (field decision "invariants")))
+        (format out "- ~A · ~A~%" (code (label (field inv "invariant/id")))
+                (code (label (field inv "invariant/truth"))))))
+    (dolist (task (items (field decision "tasks")))
+      (unless (axv:kw-is (field task "result") nil "allow")
+        (format out "~%Task ~A · ~A~%" (code (label (field task "task/id")))
+                (code (label (field task "result"))))
+        (when (axv:ax-equal (field task "spec-accepted?") axv:+false+)
+          (format out "The task specification is awaiting acceptance.~%"))
+        (unless (axv:kw-is (field task "scope-truth") nil "satisfied")
+          (format out "Scope check ~A~%" (code (label (field task "scope-reason")))))))
+    (when (some (lambda (o) (axv:kw-is (field o "kind") nil "formal-proof"))
+                (items (field harness "obligations")))
+      (show-scope out))
+    (format out "~%Contract ~A~%~%Decision ~A~%"
+            (code (label (field decision "contract/digest")))
+            (code (label (field decision "decision/id"))))))

@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Axiom · System review</title>
+<style>
+:root {
+  --ink:#192e39; --muted:#536976; --line:#d5dfdf; --accent:#00695d; --tint:#e4f5ef;
+  --red:#ab3025; --alert:#fff1ec; --pale:#f2f6f6;
+  font:15px/1.5 system-ui,sans-serif; color:var(--ink); background:#f4f6f4;
+}
+* { box-sizing:border-box }
+body,h1,h2,h3,p,pre { margin:0 }
+header,main { width:min(1190px,94%); margin:auto }
+header,.row,.heading,.actions,.group,.metrics { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+header,.row,.heading { justify-content:space-between }
+header { padding:20px 0; border-bottom:1px solid var(--line); font-size:14px }
+header b { letter-spacing:.1em; font-size:15px; margin-right:5px }
+svg { vertical-align:middle; margin-right:8px }
+small,.small,footer { color:var(--muted); font-size:13px }
+h1 { font-size:clamp(26px,3vw,37px); letter-spacing:-.04em; line-height:1.15; margin-bottom:7px }
+h2 { font-size:19px; letter-spacing:-.025em }
+h3 { font-size:16px }
+.hero { margin:26px 0 19px }
+.hero p { color:var(--muted) }
+button { background:transparent; color:inherit; font:inherit; cursor:pointer; border:0; padding:0; border-radius:7px }
+button:hover:not(:disabled),summary:hover { color:var(--accent); background-color:var(--tint) }
+button:focus-visible,summary:focus-visible { outline:3px solid #3271d5; outline-offset:2px }
+button:disabled { cursor:default }
+.group { background:#e8eded; padding:4px; border-radius:10px; gap:2px }
+.group button,.actions button { padding:6px 11px; font-size:13px; font-weight:600 }
+.group button[aria-pressed=true] { background:white; box-shadow:0 1px 4px #102f3624; color:var(--accent) }
+#models button { text-transform:capitalize; font-size:14px }
+.metrics { gap:8px 20px; color:var(--muted); font-size:14px; margin:16px 0 }
+#finding { margin:-4px 0 18px; font-size:14px; overflow-wrap:anywhere }
+.badge,.eyebrow { font-size:11px; line-height:1.5; font-weight:700; letter-spacing:.08em; text-transform:uppercase }
+.badge { display:inline-block; border-radius:5px; padding:4px 9px }
+.allow { background:var(--tint); color:var(--accent) }
+.deny { background:var(--alert); color:var(--red) }
+.defer { background:#fff1c6; color:#785500 }
+.eyebrow { color:var(--muted); display:block }
+.panels { display:grid; grid-template-columns:1fr 1.12fr; gap:16px }
+article { background:white; border:1px solid var(--line); border-radius:16px; padding:22px; min-width:0; box-shadow:0 2px 4px #19383405 }
+.heading { margin-bottom:16px }
+#diagram { display:grid; grid-template-columns:30fr 24fr 46fr; gap:14px 0; margin:23px 0 16px; align-items:stretch }
+.box { padding:15px 12px; border-radius:10px; display:flex; flex-direction:column; justify-content:center; gap:5px;
+  background:var(--pale); border:1px solid var(--line); min-width:0; overflow-wrap:anywhere; line-height:1.35 }
+.box.owner { background:#eaf1fd; border-color:#c8d9ec }
+.box.active { border:2px solid var(--accent); background:var(--tint); padding:14px 11px }
+.box.active .eyebrow { color:var(--accent) }
+.edge { align-self:center; text-align:center; color:var(--muted); font-size:12px; padding:0 3px; overflow-wrap:anywhere }
+.edge.active { color:var(--accent); font-weight:700 }
+.edge::after { display:block; height:11px; margin:5px 0; content:""; background:currentColor;
+  clip-path:polygon(0 43%,91% 43%,91% 0,100% 50%,91% 100%,91% 57%,0 57%) }
+#boundary { margin:18px 0 0; font-size:13px; font-weight:600; color:var(--accent) }
+#requirements { margin:0 0 12px; gap:6px }
+.actions button { border:1px solid var(--line) }
+.actions button[aria-pressed=true] { background:var(--pale); border-color:var(--ink) }
+.dot { display:inline-block; width:8px; height:8px; margin-right:6px; border-radius:50%; background:currentColor }
+.step { display:grid; width:100%; align-items:center; text-align:left; padding:10px 6px; min-height:40px; gap:4px;
+  grid-template-columns:28px 1fr 1fr 1fr 1.15fr; font-size:14px; overflow-wrap:anywhere }
+.step.top { font-size:12px; color:var(--muted); border-bottom:1px solid var(--line) }
+.step[aria-pressed=true] { background:var(--tint); color:var(--accent); font-weight:650 }
+.step.mismatch { color:var(--red); font-weight:650 }
+.step.mismatch[aria-pressed=true] { background:var(--alert) }
+.step.pending { color:var(--muted); font-style:italic }
+.num { border:1px solid var(--line); background:white; display:grid; width:23px; height:23px; place-items:center; border-radius:50%; font-size:12px }
+.step[aria-pressed=true] .num { border-color:currentColor }
+#explanation { margin-top:12px; font-size:14px; padding:12px 14px; border-radius:9px }
+#source { margin:16px 0 }
+#source .row { margin-bottom:12px }
+#focus { font-size:18px; overflow-wrap:anywhere }
+#compare { display:grid; grid-template-columns:1fr 1fr 1.25fr; gap:12px; margin:14px 0 }
+#compare div { border-left:2px solid var(--line); padding-left:12px; overflow-wrap:anywhere }
+#compare strong { display:block; margin-top:4px }
+#route { font-size:14px; color:var(--muted) }
+details { border-top:1px solid var(--line); padding:12px 0 0; margin-top:12px }
+summary { font-size:14px; font-weight:600; cursor:pointer; overflow-wrap:anywhere }
+pre { margin-top:14px; font:13px/1.7 ui-monospace,monospace; background:#142d38; color:#def6ef; border-radius:9px; padding:14px; overflow:auto }
+table { width:100%; text-align:left; border-collapse:collapse; font-size:14px; table-layout:fixed; margin:10px 0 }
+th,td { padding:5px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+footer { padding:0 2px 30px; overflow-wrap:anywhere }
+#ids { font:12px/1.7 ui-monospace,monospace; margin-top:8px; white-space:pre-wrap }
+@media(max-width:1010px) { .panels { grid-template-columns:1fr } #diagram { margin-top:12px } }
+@media(max-width:600px) {
+  article { padding:15px } .hero { margin:18px 0 } header { padding:13px 0 }
+  #compare { grid-template-columns:1fr } .group button { padding:6px 9px }
+  .step { grid-template-columns:22px .96fr .98fr .98fr 1.2fr; padding:10px 0; font-size:12px; gap:2px }
+  .num { width:20px; height:20px } .step.top { font-size:11px }
+  .box { padding:10px 6px; font-size:13px } .box.active { padding:9px 5px }
+  .box small,.edge { font-size:11px } .box .eyebrow { font-size:9px }
+  .actions button { font-size:12px; padding:6px 8px } .metrics { font-size:13px; gap:7px 12px }
+}
+</style>
+<header>
+  <div><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+    <path d="M3 22L13 4L23 22H3M8 13H18" stroke="#00695d" stroke-width="2" fill="none"/>
+    <g fill="#00695d"><circle cx="13" cy="4" r="3"/><circle cx="3" cy="22" r="3"/><circle cx="23" cy="22" r="3"/></g>
+  </svg><b>AXIOM</b> / System review</div>
+  <small id="project"></small>
+</header>
+<main>
+  <div class="row hero">
+    <div><h1 id="title"></h1><p id="purpose"></p></div>
+    <div class="row"><small>Candidate</small><div class="group" id="models" role="group" aria-label="Candidate"></div></div>
+  </div>
+  <div class="metrics" id="metrics" aria-live="polite"></div>
+  <p id="finding"></p>
+  <div class="panels">
+    <article>
+      <div class="heading"><h2>Architecture</h2><span class="eyebrow">C4 · Declared</span></div>
+      <div class="group" id="levels" role="group" aria-label="Architecture level"></div>
+      <p id="boundary"></p>
+      <div id="diagram"></div>
+      <p class="small" id="legend"></p>
+    </article>
+    <article>
+      <div class="heading"><h2>Simulation</h2><span class="eyebrow" id="kind"></span></div>
+      <div class="actions" id="requirements" role="group" aria-label="Requirement"></div>
+      <div id="trace"></div>
+      <p id="explanation" aria-live="polite"></p>
+    </article>
+  </div>
+  <article id="source">
+    <div class="row"><h2 id="focus"></h2><span id="route"></span></div>
+    <div id="compare" aria-live="polite"></div>
+    <details id="implementation">
+      <summary id="symbol"></summary>
+      <pre id="code"></pre>
+    </details>
+    <details>
+      <summary id="rulesLabel"></summary>
+      <table><thead><tr><th>State</th><th>Required reply</th><th>Next state</th></tr></thead><tbody id="rules"></tbody></table>
+    </details>
+  </article>
+  <footer>
+    <b>Scope.</b> The gate compares finite deterministic models. Each simulation covers one exact sequence.
+    The C4 map and source links are author supplied. They do not establish that a deployed service implements the model.
+    <details><summary>Decision and model identifiers</summary><div id="ids"></div></details>
+  </footer>
+</main>
+<script type="application/json" id="data">%%AXIOM_DATA%%</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {architecture: arch, system, operations, sources, runs, "contract/digest": digest} = JSON.parse($("data").textContent);
+const levels = ["Context", "Container", "Components"];
+let run = runs[0], level = 2, selected = run.report.requirements.findIndex(r => r.result === "deny");
+if (selected < 0) selected = 0;
+let step = 0;
+
+function node(tag, text, cls = "") {
+  const item = document.createElement(tag);
+  item.textContent = text;
+  item.className = cls;
+  return item;
+}
+
+function choice(parent, label, active, change, cls = "") {
+  const button = node("button", label, cls);
+  button.setAttribute("aria-pressed", active);
+  button.onclick = () => {
+    change();
+    render();
+    parent.children[button.index].focus({preventScroll:true});
+  };
+  button.index = parent.childElementCount;
+  parent.append(button);
+  return button;
+}
+
+function draw(action) {
+  const diagram = $("diagram"), owner = operations[action].owner;
+  diagram.replaceChildren();
+  $("boundary").textContent = [
+    "System context · external callers",
+    "Inside " + arch.system.name,
+    arch.container.name + " · " + arch.container.technology
+  ][level];
+  function box(type, title, purpose, cls) {
+    const b = node("div", "", "box " + cls);
+    b.append(node("span", type, "eyebrow"), node("strong", title));
+    if (purpose) b.append(node("small", purpose));
+    diagram.append(b);
+    return b;
+  }
+  arch.components.forEach((c, i) => {
+    const active = c.name === owner ? " active" : "";
+    box("External system", c.caller, "", active);
+    const label = level === 2 ? c.inputs.join(" · ") : c.relationship;
+    diagram.append(node("div", label, "edge" + active));
+    if (level === 2) {
+      box("Component", c.name, c.purpose, "owner" + active);
+    } else if (i === 0) {
+      const part = level ? arch.container : arch.system;
+      const b = box(level ? "Container" : "Software system", part.name, part.purpose, "owner active");
+      if (level) b.append(node("small", part.technology));
+      b.style.gridRow = "1 / span " + arch.components.length;
+      b.style.gridColumn = "3";
+    }
+  });
+  $("legend").textContent = "Arrows show " + (level ? "modeled Python calls" : "requests") +
+    ". Select a simulation row to highlight the declared route in green.";
+}
+
+function selectTrace(index) {
+  selected = index;
+  step = Math.max(0, run.report.requirements[index].steps.length - 1);
+}
+
+function render() {
+  const report = run.report, trace = report.requirements[selected], req = system.requirements[selected];
+  const forbidden = req.kind === "forbidden";
+  const [action] = req.trace[step], op = operations[action], actual = trace.steps[step];
+  for (const id of ["models", "levels", "requirements", "trace", "compare"]) $(id).replaceChildren();
+  runs.forEach(r => choice($("models"), r.name, r === run, () => { run = r; selectTrace(selected); }));
+  levels.forEach((l, i) => choice($("levels"), l, level === i, () => { level = i; }));
+  $("metrics").replaceChildren(
+    node("span", "Gate · " + run.verdict, "badge " + run.verdict),
+    node("span", report.observed + " / " + report.expected + " transitions supplied"),
+    node("span", report.reachable.length + " / " + system.states.length + " states reached"),
+    node("span", report.requirements.filter(r => r.result === "allow").length +
+         " / " + report.requirements.length + " traces passed")
+  );
+  const problem = report.counterexample;
+  const finding = $("finding");
+  if (report.reason === "transition-mismatch") {
+    finding.textContent = "First rule mismatch · " + problem.state + " + " + problem.input + " · expected " +
+      problem.expected.join(" → ") + " · observed " + problem.actual.join(" → ") +
+      " · " + operations[problem.input].owner;
+  } else if (report.reason === "initial-mismatch") {
+    finding.textContent = "Initial state · expected " + problem.expected + " · observed " + problem.actual;
+  } else if (report.reason === "requirement-violated") {
+    finding.textContent = "Violated requirement · " + problem.id;
+  } else {
+    finding.textContent = report.result === "defer" ? "Evidence incomplete · " + report.reason : "";
+  }
+  finding.hidden = !finding.textContent;
+  draw(action);
+  $("kind").textContent = (forbidden ? "Forbidden" : "Required") + (req.end ? " · end in " + req.end : "");
+  report.requirements.forEach((r, i) => {
+    const b = choice($("requirements"), r.id, selected === i, () => selectTrace(i));
+    b.prepend(node("span", "", "dot " + r.result));
+    b.setAttribute("aria-label", r.id + " · " + r.result);
+  });
+  const top = node("div", "", "step top");
+  ["#", "Input", forbidden ? "Sequence" : "Required", "Actual", "Next state"].forEach(t => top.append(node("span", t)));
+  $("trace").append(top);
+  req.trace.forEach(([input, reply], i) => {
+    const row = trace.steps[i];
+    const rule = row && operations[input].rules.find(r => r[0] === row[0]);
+    const flag = !row ? " pending" : rule[2] !== row[2] || rule[3] !== row[3] ? " mismatch" : "";
+    const b = choice($("trace"), "", step === i, () => { step = i; }, "step" + flag);
+    b.append(node("span", i + 1, "num"), node("span", input), node("span", reply),
+             node("span", row ? row[2] : "Unchecked"), node("span", row ? row[3] : "—"));
+  });
+  const n = trace.steps.length;
+  const reasons = {
+    "trace-matched": forbidden ? "The full forbidden sequence occurred." : "The full required sequence occurred.",
+    "output-mismatch": "Step " + n + " ruled out this " + (forbidden ? "forbidden" : "required") + " sequence.",
+    "end-mismatch": "All replies matched. The final state was " + trace.end + ".",
+    "missing-model": "No candidate was supplied.",
+    "missing-transition": "The candidate has no transition for step " + (n + 1) + "."
+  };
+  $("explanation").className = trace.result;
+  $("explanation").textContent = trace.result.toUpperCase() + " · " + reasons[trace.reason] +
+    (n && n < req.trace.length ? " Later steps were not executed in this trace." : "");
+  $("focus").textContent = "Step " + (step + 1) + " · " + (actual ? actual[0] + " → " : "") + action;
+  $("route").textContent = op.caller + " → " + op.owner;
+  // At an unchecked step show the planned rule for the input sequence.
+  // Its state comes only from the contract. Never extend the candidate path.
+  let from = system.initial;
+  if (actual) from = actual[0];
+  else for (const [input] of req.trace.slice(0, step)) {
+    from = operations[input].rules.find(r => r[0] === from)[3];
+  }
+  const rule = op.rules.find(r => r[0] === from);
+  function detail(label, value) {
+    const part = node("div", "");
+    part.append(node("span", label, "eyebrow"), node("strong", value));
+    $("compare").append(part);
+  }
+  detail((actual ? "Contract" : "Planned rule") + " · from " + from, rule[2] + " → " + rule[3]);
+  detail("Candidate · reply → next state", actual ? actual[2] + " → " + actual[3] : "Unchecked in this trace");
+  detail("Requirements using this input", op.requirements.join(" · "));
+  $("implementation").hidden = !op.source;
+  $("symbol").textContent = op.source ? "View " + op.symbol + "() · " + op.source : "";
+  $("code").textContent = op.source ? sources[op.symbol] : "";
+  $("rulesLabel").textContent = "All " + op.rules.length + " declared rules for " + action;
+  $("rules").replaceChildren();
+  for (const [state, , output, next] of op.rules) {
+    const row = node("tr", "");
+    row.append(node("td", state), node("td", output), node("td", next));
+    $("rules").append(row);
+  }
+  $("ids").textContent = ["Decision  " + run["decision/id"], "Contract  " + digest,
+    "System    " + report["system-digest"], "Model     " + (report["model-digest"] || "missing")].join("\n");
+}
+
+$("project").textContent = arch.project + " / " + arch.obligation;
+$("title").textContent = arch.system.name;
+$("purpose").textContent = arch.system.purpose;
+selectTrace(selected);
+render();
+</script>
+</html>

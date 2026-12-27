@@ -243,7 +243,7 @@
                     (format nil "Forbidden pattern ~S in adapters/github.lisp" forbidden))))
   ;; Verify pure core modules never import socket/network/process/file primitives
   (dolist (core-mod '("value.lisp" "canonical.lisp" "reader.lisp" "kernel-v1.lisp"
-                      "axl.lisp" "logic.lisp" "relation.lisp" "smt.lisp" "harness.lisp"
+                      "axl.lisp" "logic.lisp" "relation.lisp" "smt.lisp" "system.lisp" "harness.lisp" "review.lisp"
                       "ingest.lisp" "git.lisp" "runner.lisp"
                       "github.lisp" "policy.lisp" "capability.lisp" "gate.lisp"
                       "ledger.lisp" "execute.lisp"))
@@ -252,7 +252,7 @@
         (assert-false (search forbidden src :test #'char-equal)
                       (format nil "Forbidden ~S in pure core ~A" forbidden core-mod)))))
   ;; Spec 0012 stricter static purity checks for relation.lisp and smt.lisp
-  (dolist (strict-mod '("relation.lisp" "smt.lisp"))
+  (dolist (strict-mod '("relation.lisp" "smt.lisp" "system.lisp"))
     (let ((src (strip-lisp-comments (read-file-utf8 (concatenate 'string (source-root-prefix) strict-mod)))))
       (dolist (forbidden '("with-open-file" "(open " "probe-file" "delete-file"
                            "(load " "uiop:" "sb-ext:" "intern"))

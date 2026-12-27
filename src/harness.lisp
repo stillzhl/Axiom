@@ -18,12 +18,13 @@
     ("trace-invariant" "Kleene K3 quantified formula evaluated over observed execution trace predicates.")
     ("horn-goal" "Stratified Horn-clause goal query evaluated against observed facts and derived rules.")
     ("model-check" "Bounded state-space exploration checking safety/liveness properties.")
+    ("finite-system" "Check a complete finite transition table, initial state and connected required or forbidden traces.")
     ("relation-table" "Finite Cartesian relation-table completeness and row-invariant check.")
     ("formal-proof" "Bounded SMT-LIB2 formal proof, witness, or mutant suite evaluated live or against digest-bound evidence.")))
 
 (defparameter +valid-obligation-kinds+
   '("test-suite" "simulation" "property" "fault-matrix"
-    "trace-invariant" "horn-goal" "model-check" "relation-table" "formal-proof"))
+    "trace-invariant" "horn-goal" "model-check" "relation-table" "finite-system" "formal-proof"))
 
 (defun truth-values-catalog ()
   '(("satisfied" "Kleene K3 true: positively established by fresh pinned evidence or ground facts.")
@@ -35,7 +36,9 @@
     ("default" "Minimal single-task unit-test meta-harness starter.")
     ("state-machine" "Lifecycle transition invariants, single-flight guards, simulation, and delivery fault matrix.")
     ("api-authz" "Multi-tenant authorization isolation invariants and property-testing obligations.")
-    ("db-migration" "Schema migration safety rules, destructive-DDL guard, and rollback rehearsal Horn goal.")))
+    ("db-migration" "Schema migration safety rules, destructive-DDL guard, and rollback rehearsal Horn goal.")
+    ("system-completeness" "Specify all state/input outcomes and named journeys before supplying a candidate finite model.")
+    ("project-dsl" "Define project operations once, prove their bounds and check observed transitions.")))
 
 (defun is-v2-harness-p (val)
   (and (axv:ax-map-p val)
@@ -190,6 +193,27 @@
     "rules" "invariants" "gates" "events" "required-observations"
     "policy" "candidate" "changes" "task" "now" "facts"))
 
+(axv:defschema finite-obligation-shape! "finite-system obligation"
+    ("id" "kind" "system" "observation-kind"))
+
+(defun validate-model-event! (event sources)
+  ;; The shared replay adapter accepts historical aliases. A finite model must
+  ;; name exactly one source, and a non-Boolean flag cannot claim completion.
+  (when (axv:kw-is (axv:ax-map-get-kw event "type") nil "observation-recorded")
+    (let* ((payload (or (axv:ax-map-get-kw event "payload") event))
+           (kinds (loop for alias in '("kind" "domain" "observation/kind")
+                        for value = (axv:ax-map-get-kw payload alias)
+                        when value collect value)))
+      (when (some (lambda (k) (gethash (kw-name-str k) sources)) kinds)
+        (axv:ensure! (and (= 1 (length kinds)) (axv:ax-kw-p (first kinds)))
+                     "A model observation needs one unambiguous keyword source" nil)
+        (when (axv:ax-map-contains-kw? payload "complete?")
+          (axv:ensure! (axv:ax-bool-p (axv:ax-map-get-kw payload "complete?"))
+                       "Model :complete? must be Boolean" nil))
+        (when (axv:ax-map-contains-kw? payload "rows")
+          (axv:ensure! (axv:ax-vec-p (axv:ax-map-get-kw payload "rows"))
+                       "Model :rows must be a vector" nil))))))
+
 (defun validate-harness! (raw-harness)
   (axv:check-strict-data! raw-harness)
   (axv:ensure! (is-v2-harness-p raw-harness) "Expected :schema/version 2 meta-harness" nil)
@@ -228,6 +252,7 @@
            (rule-list (coll-items rules))
            (inv-list (coll-items invs))
            (gate-list (coll-items gates))
+           (model-sources (make-hash-table :test #'equal))
            (spec-ids (check-unique-ids! spec-list "id" "specs"))
            (task-ids (check-unique-ids! task-list "id" "tasks"))
            (ob-ids (check-unique-ids! ob-list "id" "obligations"))
@@ -250,7 +275,7 @@
           (when (and rev (not (axv:ax-nil-p rev)))
             (axv:ensure! (axv:id-val-p rev) "Invalid spec revision" nil))
           (axv:ensure! (axv:ax-kw-p st) "Spec :state must be keyword" nil)))
-      ;; Validate obligations & 7 obligation kinds
+      ;; Validate typed obligations
       (dolist (ob ob-list)
         (let* ((kind (axv:ax-map-get-kw ob "kind"))
                (ks (and (axv:ax-kw-p kind) (axv:kw-full-name kind))))
@@ -267,6 +292,13 @@
                                (and inv-ref
                                     (member (kw-name-str inv-ref) inv-ids :test #'string=)))
                            ":trace-invariant obligation requires valid :invariant or :expr" nil)))
+          (when (string= ks "finite-system")
+            (finite-obligation-shape! ob)
+            (axv:ensure! (axv:ax-kw-p (axv:ax-map-get-kw ob "observation-kind"))
+                         ":finite-system requires a keyword :observation-kind" nil)
+            (setf (gethash (axv:kw-full-name (axv:ax-map-get-kw ob "observation-kind"))
+                           model-sources) t)
+            (axsys:validate-system! (axv:ax-map-get-kw ob "system")))
           (when (string= ks "relation-table")
             (let ((rel-model (axv:ax-map-get-kw ob "relation"))
                   (rel-rows (axv:ax-map-get-kw ob "rows")))
@@ -337,7 +369,9 @@
       (dolist (ev (coll-items events))
         (axv:ensure! (axv:ax-map-p ev) "Event must be map" nil)
         (axv:ensure! (axv:ax-kw-p (axv:ax-map-get-kw ev "type"))
-                     "Event requires keyword :type" nil)))
+                     "Event requires keyword :type" nil)
+        (when (plusp (hash-table-count model-sources))
+          (validate-model-event! ev model-sources))))
     harness))
 
 ;;; ------------------------------------------------------------------
@@ -583,6 +617,35 @@
     ((axv:ax-str-p v) (axv:ax-str-val v))
     (t (axv:invalid! "z3-version must be a string or nil" nil))))
 
+(defun evaluate-system-obligation (ob rows-by-kind incomplete-obs)
+  ;; Only recorded candidate data can discharge this obligation. Evidence
+  ;; assertions and the architecture view never supply behavior.
+  (let* ((source (axv:kw-full-name (axv:ax-map-get-kw ob "observation-kind")))
+         (system (axv:ax-map-get-kw ob "system"))
+         (models (axv:seq->ax-vec (gethash source rows-by-kind)))
+         (checked (axsys:check system models))
+         (report (if (and (member source incomplete-obs :test #'string=)
+                          (axv:kw-is (axv:ax-map-get-kw checked "result") nil "allow"))
+                     (axv:ax-map-assoc-kw
+                      (axv:ax-map-assoc-kw checked "result" (axv:kw "defer"))
+                      "reason" (axv:kw "incomplete-observation"))
+                     checked))
+         (result (axv:ax-map-get-kw report "result"))
+         (truth (cond ((axv:kw-is result nil "allow") (axv:kw "satisfied"))
+                      ((axv:kw-is result nil "deny") (axv:kw "violated"))
+                      (t (axv:kw "unknown"))))
+         (out (axv:ax-map-of
+               "obligation/id" (axv:ax-map-get-kw ob "id")
+               "obligation/kind" (axv:ax-map-get-kw ob "kind")
+               "obligation/truth" truth
+               "obligation/reason" (axv:ax-map-get-kw report "reason")
+               "obligation/system" system
+               "obligation/report" report)))
+    (if (axv:kw-is result nil "deny")
+        (axv:ax-map-assoc-kw out "obligation/counterexamples"
+                             (axv:ax-vec-of (axv:ax-map-get-kw report "counterexample")))
+        out)))
+
 (defun evaluate-relation-obligation (ob rows-by-kind)
   (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
          (ob-kind (axv:ax-map-get-kw ob "kind"))
@@ -810,7 +873,7 @@
                out))))))))
 
 (defun eval-single-obligation (ob kb inv-by-id evidence-by-ob rows-by-kind harness
-                               &key solve-fn z3-version blob-digests)
+                               &key incomplete-obs solve-fn z3-version blob-digests)
   (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
          (ob-kind (axv:ax-map-get-kw ob "kind"))
          (ks (axv:kw-full-name ob-kind))
@@ -848,6 +911,8 @@
                                       (axv:kw "missing-domain-observations")
                                       (axv:kw "invariant-violated")))
           "obligation/proof" (axv:ax-map-get-kw res "invariant/proof"))))
+      ((string= ks "finite-system")
+       (evaluate-system-obligation ob rows-by-kind incomplete-obs))
       ((string= ks "relation-table")
        (evaluate-relation-obligation ob rows-by-kind))
       ((string= ks "formal-proof")
@@ -926,6 +991,7 @@
              (ob-results
                (mapcar (lambda (ob)
                          (eval-single-obligation ob kb inv-by-id evidence-by-ob rows-by-kind harness
+                                                 :incomplete-obs incomplete-obs
                                                  :solve-fn solve-fn
                                                  :z3-version z3-version
                                                  :blob-digests blob-digests))
@@ -1204,10 +1270,19 @@
        scen))
     (t (axv:invalid! "Unsupported scenario or harness schema version" nil))))
 
+;; Embed the same source that readers can run from the example directory.
+(defvar *system-template* nil)
+
 (defun scaffold-template (project-id &optional (template "distributed-systems"))
   (unless (axv:id-str-p project-id)
     (axv:invalid! "Invalid project-id for scaffold" (axv:ax-map-of "project/id" (axv:make-ax-str project-id))))
   (cond
+    ((string= template "system-completeness")
+     (let* ((placeholder "synth-service")
+            (pos (and *system-template* (search placeholder *system-template*))))
+       (unless pos (axv:invalid! "System template not embedded" nil))
+       (concatenate 'string (subseq *system-template* 0 pos) project-id
+                    (subseq *system-template* (+ pos (length placeholder))))))
     ((string= template "distributed-systems")
      (format nil
 ";;; Axiom Meta-Harness Starter: ~A (distributed-systems template)
@@ -1362,6 +1437,101 @@
                     \"ob-migration-tests\"})]
   :events [])
 " project-id project-id))
+    ((string= template "project-dsl")
+     (format nil
+";;; Review the contract first. Each operation is one atomic update.
+;;; active is the count before the update, next is the count after it.
+(def project-id ~S)
+(def sample-limit 2)  ; Only the observed runs use this limit.
+
+(defn within-limit [count]
+  [:and [:>= count 0] [:<= count :limit]])
+
+(def assume           [:and [:> :limit 0] (within-limit :active)])
+(def must-always      (within-limit :next))
+(def must-be-possible [:not [:= :next :active]])
+
+;;; Operations that cannot run leave the count unchanged.
+(defn reserve [op slots]
+  (if (and (integer? slots) (> slots 0))
+    {:op op
+     :when [:<= [:+ :active slots] :limit]
+     :then [:+ :active slots]
+     :otherwise :active}
+    (error \"reserve expects a positive number of slots\")))
+
+(defn release [op slots]
+  (if (and (integer? slots) (> slots 0))
+    {:op op
+     :when [:>= :active slots]
+     :then [:- :active slots]
+     :otherwise :active}
+    (error \"release expects a positive number of slots\")))
+
+(def operations
+  [(reserve \"start\" 1)
+   (release \"finish\" 1)])
+
+;;; Harness machinery. Both checks below use the same transition.
+(defn transition [operation]
+  (let [enabled (:when operation)]
+    (if (= (set (keys operation)) #{:op :when :then :otherwise})
+      {:op (:op operation)
+       :step [:or [:and enabled [:= :next (:then operation)]]
+                  [:and [:not enabled] [:= :next (:otherwise operation)]]]}
+      (if (= (set (keys operation)) #{:op :step})
+        operation
+        (error \"Expected :op and either :step or :when, :then, :otherwise\")))))
+
+(defn laws [operation]
+  (let [op (:op operation)
+        sorts {:limit :int :active :int :next :int}
+        premise [:and assume (:step operation)]]
+    [(defproof (str op \"-bounds\")
+       :sorts sorts :premise premise :conclusion must-always)
+     (defwitness (str op \"-can-change\")
+       :sorts sorts :premise premise :conclusion must-be-possible)]))
+
+;;; Implementation checks. The same transition constrains each observed row.
+(defn matches-model [operation]
+  {:id (:op operation)
+   :assert [:implies [:= :op (:op operation)] (:step operation)]})
+
+(defn observation [row]
+  (if (and (vector? row) (= (count row) 4))
+    {:op (nth row 0) :limit (nth row 1) :active (nth row 2) :next (nth row 3)}
+    (error \"Expected [operation, limit, active, next]\")))
+
+(defn observations [input]
+  (if input
+    (let [rows (json-parse (:text input))]
+      (if (vector? rows)
+        [{:id \"run\" :type :observation-recorded
+          :payload {:kind :pool/steps :rows (map observation rows)}}]
+        (error \"Expected a JSON array of observations\")))
+    []))
+
+(defn pool [project sample-limit steps]
+  (if (and (integer? sample-limit) (> sample-limit 0))
+    (defharness project
+      :specs [(defspec \"pool\" \"r1\" :accepted)]
+      :tasks [(deftask \"check-pool\" :spec \"pool\" :scope #{\"src/\"}
+                :obligations #{\"model\" \"implementation\"})]
+      :obligations
+      [(defobligation \"model\" :formal-proof
+         :suite (defformal-suite \"pool-laws\" :declarations (mapcat laws steps)))
+       (defobligation \"implementation\" :relation-table
+         :observation-kind :pool/steps
+         :relation (defrelation \"pool-steps\"
+                     :domains {:op (map :op steps) :limit [sample-limit]
+                               :active (range (+ sample-limit 1))}
+                     :observations {:next :int}
+                     :invariants (map matches-model steps)))]
+      :events (observations (get *inputs* \"observations\")))
+    (error \"Expected a positive sample limit\")))
+
+(pool project-id sample-limit (map transition operations))
+" project-id))
     (t (axv:invalid! "Unknown scaffold template"
                      (axv:ax-map-of "template" (axv:make-ax-str template))))))
 
@@ -1395,12 +1565,12 @@
 
 (defun cli-commands-catalog ()
   '(("validate" "axiom validate --input PATH" "Validate v1 scenario or v2 meta-harness.")
-    ("evaluate" "axiom evaluate --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Evaluate v1 scenario or v2 meta-harness (including :relation-table and :formal-proof obligations).")
+    ("evaluate" "axiom evaluate --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json|markdown]" "Evaluate a v1 scenario or v2 meta-harness. Markdown reviews require a v2 harness.")
     ("status" "axiom status --input PATH" "Summarize current decision status.")
     ("next" "axiom next --input PATH" "List eligible and waiting tasks from the task DAG.")
     ("explain" "axiom explain --input PATH [--decision DECISION_ID]" "Explain a decision and verify its decision/id digest.")
     ("query" "axiom query --input MODULE.axl --goal EXPR" "Query derived K3 Horn-clause proof trees.")
-    ("prove" "axiom prove --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Compile and evaluate a formal proof, witness, or mutant suite through bounded Z3.")
+    ("prove" "axiom prove --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json|markdown]" "Check formal declarations with Z3 and optionally render a Markdown review.")
     ("check-relation" "axiom check-relation --model PATH --rows PATH" "Check finite Cartesian relation-table completeness and row invariants.")
     ("agent-gate" "axiom agent-gate --input PATH [--protocol generic|claude-stop-hook] [--max-items N] [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Project a deterministic fail-closed coding-agent stop gate.")
     ("lang-spec" "axiom lang-spec" "Emit the machine-readable Axiom language and CLI specification.")))
@@ -1418,6 +1588,9 @@
              "max-macro-depth" (axv:make-ax-int axl:+max-macro-depth+)
              "max-call-depth" (axv:make-ax-int axl:+max-call-depth+)
              "max-eval-depth" (axv:make-ax-int axl:+max-eval-depth+)
+             "max-system-pairs" (axv:make-ax-int axsys:+max-pairs+)
+             "max-system-trace-steps" (axv:make-ax-int axsys:+max-trace-steps+)
+             "max-system-label-length" (axv:make-ax-int axsys:+max-label-length+)
              "max-relation-cases" (axv:make-ax-int axrel:+max-cases+)
              "max-smt-ast-nodes" (axv:make-ax-int axsmt:+max-ast-nodes+)
              "max-smt-bigint-digits" (axv:make-ax-int axsmt:+max-bigint-digits+)

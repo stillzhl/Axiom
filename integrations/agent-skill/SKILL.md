@@ -25,9 +25,9 @@ Do not guess `.axl` syntax or invent unsupported obligation kinds.
 
 ### 2. Scaffold and Validate a Declarative Contract
 
-Generate a starter contract using one of the 5 built-in templates
-(`default`, `distributed-systems`, `state-machine`, `api-authz`,
-`db-migration`):
+Choose a template from the live catalog. Use `project-dsl` for operation
+proofs or `system-completeness` for a finite deterministic system when
+available. Keep an existing owner-approved contract fixed.
 
 ```sh
 axiom scaffold --template state-machine --project-id synth-service > axiom.axl
@@ -42,6 +42,22 @@ axiom next --input axiom.axl --format json
 ```
 
 ### 3. Ingest Real Test and Trace Outputs
+
+For a `system-completeness` contract, first inspect the declared system
+boundary, operations and requirements. If the project has a C4 map, use
+it to locate the affected components. Check each input against every
+declared state and every requirement using it, including steps beyond an
+early failure. Changes to the scope or rules need separate owner review.
+
+Collect the candidate model with an independent, trusted producer. Pass
+the same bytes to the evaluator and stop gate. Read the first disagreement
+and verify the decision IDs match. A source link alone cannot establish
+that the model describes the code.
+
+```sh
+axiom evaluate --input axiom.axl --blob model=candidate.json --format markdown
+axiom agent-gate --input axiom.axl --blob model=candidate.json --format json
+```
 
 For projects using the [pytest guard](../pytest/README.md), keep the trusted
 baseline fixed. Run the same full pytest selection with a fresh JUnit path.
@@ -138,6 +154,7 @@ re-ingest fresh artifacts, and re-run `axiom agent-gate` until exit `0`.
   not modify Axiom kernel/evaluator files (`src/packages.lisp`,
   `src/value.lisp`, `src/canonical.lisp`, `src/reader.lisp`,
   `src/kernel-v1.lisp`, `src/axl.lisp`, `src/logic.lisp`, `src/harness.lisp`,
+  `src/system.lisp`, `src/review.lisp`, `examples/system-completeness/service.axl`,
   `src/ingest.lisp`, `src/ledger.lisp`, `src/gate.lisp`, `src/policy.lisp`,
   `src/capability.lisp`, `src/execute.lisp`, `src/adapters/store.lisp`,
   `stdlib/prelude.axl`, `build.lisp`) or reserved policy paths.

@@ -50,6 +50,42 @@ AXIOM_BIN="$PWD/.cache/bin/axiom" python3 -I integrations/pytest/guard.py before
 [Try the circuit breaker bug](examples/circuit-breaker/README.md) ·
 [Run 10 offline scenarios](examples/agent-benchmark/README.md)
 
+## Define correctness in project terms
+
+Axiom is a **meta-harness** for building your own correctness checks. Define
+a small domain-specific language (DSL) in `.axl` using your team's terms.
+Developers, agents and CI use the same local CLI to prove properties of the
+model and check execution traces, repository changes and test reports.
+No LLM or API key required.
+
+In a worker pool, the reviewer needs to know which states are allowed,
+what an operation must preserve and whether it can ever change the count.
+
+```lisp
+(def assume           [:and [:> :limit 0] (within-limit :active)])
+(def must-always      (within-limit :next))
+(def must-be-possible [:not [:= :next :active]])
+
+(def operations
+  [(reserve "start" 1)
+   (release "finish" 1)])
+```
+
+The project defines `within-limit`, `reserve` and `release`. Run
+`axiom evaluate --format markdown` with the project file to see each rule
+expanded alongside its evidence. For example, the generated review for
+`start` distinguishes three questions.
+
+| Review question | What the check establishes |
+| --- | --- |
+| Can starting a worker exceed capacity? | One atomic update preserves `0 ≤ next ≤ limit` for every valid count and positive integer limit. |
+| Could the rule simply prevent every start? | A witness shows a start from zero to one at capacity one. |
+| Does the code follow the rule? | At the sample capacity of two, six observed calls must match the model. A third worker triggers a denial even when the proof passes. |
+
+[Build your first project DSL](examples/project-dsl/README.md) ·
+[Define a system and replay a failed handover](examples/system-completeness/README.md) ·
+[Explore the AXL language](docs/meta-harness.md)
+
 ## What Axiom Stops
 
 - **Unverified "Done!" claims (`:claim-asserted` quarantine):** Agent self-reports
@@ -227,16 +263,39 @@ Use Axiom's root composite action ([`action.yml`](action.yml)) to install a
     input: axiom.axl
 ```
 
-### 4. Scaffold Domain Harnesses in 1 Second
+### 4. Define a project language
 
-Generate a validated starter `.axl` contract from any of the 5 built-in
-templates (`default`, `distributed-systems`, `state-machine`, `api-authz`,
-`db-migration`):
+From a source checkout, generate a starter in a fresh directory and validate
+its structure. The [walkthrough](examples/project-dsl/README.md) shows how
+to run the proof, supply observations and add a new operation.
 
 ```sh
-axiom scaffold --template state-machine --project-id synth-service > axiom.axl
-axiom validate --input axiom.axl --format json
+mkdir -p .cache/pool
+./scripts/axiom scaffold --template project-dsl --project-id synth-pool > .cache/pool/axiom.axl
+./scripts/axiom validate --input .cache/pool/axiom.axl --format json
 ```
+
+Other templates include `default`, `distributed-systems`, `state-machine`,
+`api-authz` and `db-migration`.
+
+### 5. Define what counts as a complete system
+
+A service that **never promotes a replacement** can pass a check that forbids
+two owners writing after promotion. Require successful recovery too. The
+[write authority example](examples/system-completeness/README.md) declares
+every state and input, including rejections, and names both sequences.
+
+```sh
+d=examples/system-completeness
+./scripts/axiom evaluate --input "$d/service.axl" --blob model="$d/broken.json" --format markdown
+```
+
+Expect a denial at step three (exit 2). The report draws the required
+transitions and replays the candidate up to the first wrong reply. An
+[optional C4 map](examples/system-completeness/README.md#review-the-architecture)
+connects that step to its caller, component, source and affected requirements.
+The guarantee covers the submitted atomic model. Relating that model to
+running code requires separate evidence.
 
 ## Reproducible 10-Scenario Agent Verification Benchmark
 
@@ -283,6 +342,8 @@ flowchart LR
 ## CLI Commands & Exit-Code Contract
 
 All machine-readable commands support `--format edn` (default) and `--format json`.
+For a [human review](examples/project-dsl/README.md#review-the-proof),
+`evaluate` on v2 harnesses and `prove` also accept `--format markdown`.
 
 | Area | Commands | Purpose |
 | --- | --- | --- |
