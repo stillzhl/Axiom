@@ -527,8 +527,8 @@
       (assert-equal 4 cb (format nil "expected exit 4 for ~S" bad-args)))))
 
 (deftest spec0009-scaffold-templates-lang-spec-and-kernel-protection
-  (let ((expected-templates '("distributed-systems" "default" "state-machine" "api-authz" "db-migration")))
-    ;; 1. All 5 templates: pure scaffold -> eval -> validate -> evaluate (:defer), plus CLI scaffold exit 0
+  (let ((expected-templates '("distributed-systems" "default" "state-machine" "api-authz" "db-migration" "project-dsl" "system-completeness")))
+    ;; 1. Every template: pure scaffold -> eval -> validate -> evaluate (:defer), plus CLI scaffold exit 0
     (dolist (tpl expected-templates)
       (let* ((pid (concatenate 'string "synth-" tpl))
              (src (axh:scaffold-template pid tpl))
@@ -555,7 +555,7 @@
       (declare (ignore _ob _rb))
       (assert-equal 4 c-bad))
 
-    ;; 2. lang-spec includes all 5 templates under "scaffold-templates" (EDN & JSON)
+    ;; 2. lang-spec includes every template under "scaffold-templates" (EDN & JSON)
     (multiple-value-bind (cs spec rendered-spec)
         (spec0009-run-cli '("lang-spec" "--format" "json"))
       (assert-equal 0 cs)

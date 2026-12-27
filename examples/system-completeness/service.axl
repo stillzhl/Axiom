@@ -1,0 +1,54 @@
+;;; One request produces a reply and a successor state. Rejections and
+;;; successful writes preserve the current state. Only the owner may write.
+(defn accepts-write [request] (responds request "written"))
+
+;;; Reuse the same handover sequence for a required and a forbidden outcome.
+(defn after-handover [old-reply]
+  [["crash"    "stopped"]
+   ["reboot"   "reopened"]
+   ["promote"  "promoted"]
+   ["oldWrite" old-reply]
+   ["newWrite" "written"]])
+
+(def service
+  (defsystem
+    {:initial "serving"
+     :states ["serving" "down" "waiting" "transferred"]
+     :inputs ["crash" "reboot" "promote" "oldWrite" "newWrite"]
+     :outputs ["stopped" "reopened" "promoted" "written" "rejected"]
+
+     :requirements
+     [(must-run "healthy-write" [["oldWrite" "written"]] :end "serving")
+      (must-run "failover" (after-handover "rejected") :end "transferred")
+      (must-not-run "stale-write" (after-handover "written"))]
+
+     :behavior
+     [(on-state "serving"
+        (responds "crash" "stopped" "down")
+        (rejects "reboot")
+        (rejects "promote")
+        (accepts-write "oldWrite")
+        (rejects "newWrite"))
+
+      (on-state "down"
+        (rejects "crash")
+        (responds "reboot" "reopened" "waiting")
+        (rejects "promote")
+        (rejects "oldWrite")
+        (rejects "newWrite"))
+
+      (on-state "waiting"
+        (rejects "crash")
+        (rejects "reboot")
+        (responds "promote" "promoted" "transferred")
+        (rejects "oldWrite")
+        (rejects "newWrite"))
+
+      (on-state "transferred"
+        (rejects "crash")
+        (rejects "reboot")
+        (rejects "promote")
+        (rejects "oldWrite")
+        (accepts-write "newWrite"))]}))
+
+(system-gate "synth-service" service (get *inputs* "model"))

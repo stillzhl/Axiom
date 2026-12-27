@@ -1,0 +1,25 @@
+[
+  "serving",
+  [
+    ["serving", "crash", "stopped", "down"],
+    ["serving", "reboot", "rejected", "serving"],
+    ["serving", "promote", "rejected", "serving"],
+    ["serving", "oldWrite", "written", "serving"],
+    ["serving", "newWrite", "rejected", "serving"],
+    ["down", "crash", "rejected", "down"],
+    ["down", "reboot", "reopened", "waiting"],
+    ["down", "promote", "rejected", "down"],
+    ["down", "oldWrite", "rejected", "down"],
+    ["down", "newWrite", "rejected", "down"],
+    ["waiting", "crash", "rejected", "waiting"],
+    ["waiting", "reboot", "rejected", "waiting"],
+    ["waiting", "promote", "rejected", "waiting"],
+    ["waiting", "oldWrite", "rejected", "waiting"],
+    ["waiting", "newWrite", "rejected", "waiting"],
+    ["transferred", "crash", "rejected", "transferred"],
+    ["transferred", "reboot", "rejected", "transferred"],
+    ["transferred", "promote", "rejected", "transferred"],
+    ["transferred", "oldWrite", "rejected", "transferred"],
+    ["transferred", "newWrite", "written", "transferred"]
+  ]
+]

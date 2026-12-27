@@ -29,6 +29,8 @@
     "src/axl.lisp"
     "src/logic.lisp"
     "src/harness.lisp"
+    "src/system.lisp"
+    "src/review.lisp"
     "src/ingest.lisp"
     "src/ledger.lisp"
     "src/gate.lisp"
@@ -37,6 +39,7 @@
     "src/execute.lisp"
     "src/adapters/store.lisp"
     "stdlib/prelude.axl"
+    "examples/system-completeness/service.axl"
     "build.lisp"))
 
 (defun non-blank-ax-str-p (v)
