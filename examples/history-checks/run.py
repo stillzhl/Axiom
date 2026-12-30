@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 AXIOM = HERE.parents[1] / "scripts/axiom"
 
 
-def collect(directory, mode, contract_digest, plan):
+def collect(directory, mode, contract_digest, plan, refine):
     # Run the measured bytes, including the mode in the subject identity.
     source = (HERE / "pass_reader.py").read_bytes()
     subject = "sha256:" + hashlib.sha256(mode.encode() + b"\0" + source).hexdigest()
@@ -27,7 +27,7 @@ def collect(directory, mode, contract_digest, plan):
             check=True, timeout=5,
         )
         steps = json.loads(result.stdout)
-        if [row[1] for row in steps] != inputs:
+        if variant != "concrete" and [row[1] for row in steps] != inputs:
             raise ValueError("Reader returned a different input sequence")
         return steps
 
@@ -36,16 +36,23 @@ def collect(directory, mode, contract_digest, plan):
             for prefix in ([], ["tap"]) for op in ("tap", "reload")]
     model = [rows[0][0], rows]
     runs = [[variant, probe(variant, inputs)] for variant, inputs in plan]
-    return {"subject": subject, "model": model, "runs": [contract_digest, subject, runs]}
+    blobs = {"subject": subject, "model": model, "runs": [contract_digest, subject, runs]}
+    if refine:
+        start, table = probe("concrete", ["tap", "reload"])
+        blobs["concrete"] = [contract_digest, subject, start, table]
+    return blobs
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", default="evaluate", choices=["evaluate", "agent-gate"])
     parser.add_argument("--format", choices=["json", "markdown"], default="json")
-    parser.add_argument("--review", type=Path, default=HERE / "review.json")
-    parser.add_argument("--out", type=Path, help="save the three generated blobs in an empty directory")
+    parser.add_argument("--refine", action="store_true", help="also check all reachable concrete steps")
+    parser.add_argument("--review", type=Path)
+    parser.add_argument("--out", type=Path, help="save the generated blobs in an empty directory")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--late", dest="mode", action="store_const", const="late",
+                       help="give the candidate a free ride on the fourth retry")
     modes.add_argument("--broken", dest="mode", action="store_const", const="broken",
                        help="give the candidate a free ride on the third retry")
     modes.add_argument("--surviving-control", dest="mode", action="store_const",
@@ -57,7 +64,9 @@ def main():
     if args.out and args.out.exists() and (not args.out.is_dir() or any(args.out.iterdir())):
         parser.error("--out needs a new or empty directory")
 
-    flags = ["--input", HERE / "pass.axl", "--blob", f"review={args.review}"]
+    contract = HERE / ("refined.axl" if args.refine else "pass.axl")
+    review = args.review or HERE / ("refined-review.json" if args.refine else "review.json")
+    flags = ["--input", contract, "--blob", f"review={review}"]
     initial = subprocess.run([AXIOM, "evaluate", *flags, "--format", "json"],
                              stdout=subprocess.PIPE, text=True)
     if initial.returncode == 0:
@@ -73,7 +82,7 @@ def main():
 
     plan = obligations["history-suite"]["obligation/report"]["plan"]
     with TemporaryDirectory() as tmp:
-        blobs = collect(Path(tmp), args.mode, decision["contract/digest"], plan)
+        blobs = collect(Path(tmp), args.mode, decision["contract/digest"], plan, args.refine)
         out = args.out or Path(tmp)
         out.mkdir(parents=True, exist_ok=True)
         for name, value in blobs.items():

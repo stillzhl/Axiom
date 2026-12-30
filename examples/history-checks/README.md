@@ -120,3 +120,111 @@ Compare the two decision IDs. With the same files, `status`, `next` and
 `explain` also accept these blob flags. A current discrepancy denies even
 if another required run is absent. Malformed or duplicated runs are invalid.
 Stale observations are excluded from the evidence count.
+
+## What happens on tap five?
+
+Give the candidate a free ride on the **fourth** retry. Keep the control
+fault on the third retry. The history plan still catches its control and
+the candidate passes every run in that plan.
+
+```sh
+d=examples/history-checks
+python3 -I "$d/run.py" --late --format markdown
+python3 -I "$d/run.py" --refine --late --format markdown
+python3 -I "$d/run.py" --refine --format markdown
+```
+
+| Candidate | Check | Result |
+| --- | --- | --- |
+| Late fault | Nine runs, 21 steps | Allow (0) |
+| Late fault | Same plan plus all ten reachable concrete steps | Deny (2) on tap five |
+| Healthy | Same plan plus all ten reachable concrete steps | Allow (0) |
+
+The [refinement contract](refined.axl) adds a map from implementation
+states to model states. The reviewer decides which distinctions the
+public contract can hide. In this case the reader remembers retries even
+though riders see the same spent pass each time.
+
+```lisp
+(refinement-gate "synth-transit" single-ride-pass campaign
+  {:states ["ready" "spent0" "spent1" "spent2" "spent3"]
+   :initial "ready"
+   :projection [["ready"  "valid"]
+                ["spent0" "spent"]
+                ["spent1" "spent"]
+                ["spent2" "spent"]
+                ["spent3" "spent"]]}
+  *inputs*)
+```
+
+Here `campaign` stands for the same review and control settings as before.
+Changing the projection changes the contract digest and requires a new
+review. The example uses a separate [synthetic review](refined-review.json).
+
+```mermaid
+flowchart LR
+    ready -->|1. admitted| spent0
+    spent0 -->|2. rejected| spent1
+    spent1 -->|3. rejected| spent2
+    spent2 -->|4. rejected| spent3
+    spent3 -->|5. healthy reader rejects| spent3
+    spent3 -->|5. faulty reader admits| spent0
+```
+
+Each arrow represents a tap. Both possible outcomes of tap five project
+to `spent`. Comparing only the end states would miss the free ride.
+Axiom compares replies too. It visits states in breadth-first order and
+tries inputs in declaration order, so the report shows a shortest observed
+failure. The checker also tries `reload` from every reachable state.
+
+### What the proof establishes
+
+Let $A$ be the declared system, $C$ the measured transition table and
+$\alpha$ the reviewed projection. Check that reset gives the exact
+reviewed concrete start and that it maps to the model start. Then for
+every reachable state $c$ and every declared input $i$, require a unique
+concrete step with a matching model step.
+
+$$
+\exists r,c'.\quad C(c,i)=(r,c') \quad\land\quad
+A(\alpha(c),i)=(r,\alpha(c')).
+$$
+
+With no inputs, the starts agree under the projection and there are no
+replies. Each additional input preserves agreement and produces the same
+reply. By induction, **every finite input sequence** gives the same
+ordered replies and a matching projected final state. This includes
+rejected requests that change hidden state.
+
+The [Lean proof](proof/Refinement.lean) checks this argument, the healthy
+machine, agreement of the faulty machine on **all** shorter words and the
+failure on five taps. With Lean 4.8.0 on `PATH`, run the optional check.
+
+```sh
+python3 -I examples/history-checks/proof/calibrate.py
+```
+
+This checks the theorem dependencies, compares the Lean tables with the
+contract and actual reader measurements, and replays the counterexample.
+The proof covers the mathematical implication. The Lisp checker, Python
+adapter and deployed code remain separate verification obligations.
+
+### Supply the concrete observations
+
+Use `--refine --out DIR` to see the extra `concrete.json` blob. Supply it
+with `--blob concrete=DIR/concrete.json` alongside the four other blobs for
+`refined.axl`. Its shape is
+`[contractDigest, subjectDigest, observedStart, rows]`. Each row records
+`[concreteBefore, input, reply, concreteAfter]`. A stale receipt defers.
+Duplicate transitions or malformed rows are invalid. A known disagreement
+denies even when another reachable step is missing. Otherwise a missing
+reachable step defers. Unreachable rows do not increase the checked count.
+
+The [reader](pass_reader.py) copies a reset instance, tries both commands
+on independent copies and repeats for each newly reached state. For a
+fixed mode, one ride bit and a counter capped at three determine every
+reply and successor. A real adapter must justify that its snapshots are
+complete, that the inputs cover the intended operations and that steps
+are deterministic, atomic and terminating. If a clock, another client or
+external storage can affect a step, account for that dependency before
+using this argument. The proof makes no liveness or concurrency claim.

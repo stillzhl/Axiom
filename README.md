@@ -84,6 +84,7 @@ expanded alongside its evidence. For example, the generated review for
 
 [Build your first project DSL](examples/project-dsl/README.md) ·
 [Define a system and replay a failed handover](examples/system-completeness/README.md) ·
+[Catch a hidden counter bug](examples/history-checks/README.md#what-happens-on-tap-five) ·
 [Explore the AXL language](docs/meta-harness.md)
 
 ## What Axiom Stops
@@ -329,6 +330,29 @@ four table checks. Without a matching review record, `axiom next` keeps
 the implementation task waiting. The example uses a synthetic record.
 The [walkthrough and adapter format](examples/history-checks/README.md)
 show how to protect the review and replay observations in your own project.
+
+### 7. Check every reachable state, including hidden ones
+
+Move the free ride to tap five. The same tests now pass. The reader still
+has a bug, but its visible state, `spent`, hides how many times it retried.
+
+```sh
+python3 -I examples/history-checks/run.py --late --format markdown
+python3 -I examples/history-checks/run.py --refine --late --format markdown
+python3 -I examples/history-checks/run.py --refine --format markdown
+```
+
+The first run allows. The second denies and draws the shortest failing
+sequence. The third checks the healthy reader and allows all ten transitions.
+
+In the [refinement contract](examples/history-checks/refined.axl), four counter
+states map to `spent`. For every reachable state and input, Axiom checks
+both the reply and where the next state maps. If the starts agree and every
+step matches, [induction](examples/history-checks/proof/Refinement.lean)
+establishes agreement for **every finite input sequence** of the supplied
+deterministic machine. Applying that result to code depends on capturing
+all state that can affect a reply or successor and measuring each step
+faithfully. [Walk through the failure and proof](examples/history-checks/README.md#what-happens-on-tap-five).
 
 ## Reproducible 10-Scenario Agent Verification Benchmark
 
