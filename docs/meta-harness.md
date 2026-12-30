@@ -20,6 +20,7 @@ to the rules separately from changes to the implementation.
 | A verb such as `reserve` expressed as a pure `defn` returning a transition | An integer bound with `defproof` and a reachable change with `defwitness` |
 | A finite set of cases and the expected relation between inputs and outputs | Missing cases and concrete disagreements with `defrelation` |
 | A deterministic system with explicit rejections and named traces | Every state/input response, successor and required or forbidden trace with `defsystem` |
+| A reader whose retries affect the next call | Reviewed histories and fault controls with `history-gate`, then every reachable concrete step with `refinement-gate` |
 | Recorded events and the facts they imply | Derived goals and trace invariants with `defrule` and `definvariant` |
 | Which checks a task requires | The combined verdict with `defharness`, `deftask` and `defobligation` |
 
@@ -66,6 +67,7 @@ The Common Lisp runtime strictly enforces Axiom's trust split:
     lowering modules strictly to Canonical v1 data (`check-strict-data!`).
   - `logic.lisp`: Kleene $K_3$ 3-valued stratified Datalog engine.
   - `system.lisp`: finite deterministic model comparison and trace replay.
+  - `histories.lisp` and `refinement.lisp` check observed runs, fault controls and reachable concrete transitions.
   - `harness.lisp`: `:schema/version 2` validator, `:auto` digest binding, claim
     quarantine, obligation evaluator, counterexample explainer, query engine,
     Spec-0001 lowering, templates (`scaffold`), and machine-readable catalog
@@ -107,7 +109,7 @@ Introspect the live schema, forms, and bounds directly from the binary:
 - `(defspec id revision status & kvs)` — declares a versioned specification
   unit (`:verified`, `:draft`, etc.).
 - `(defobligation id kind & kvs)` — declares a requirement under one of the
-  **10 obligation kinds**:
+  **13 obligation kinds**:
   1. `:test-suite` — bounded unit/integration test suite run evidence.
   2. `:simulation` — deterministic simulation suite profile & pass count.
   3. `:property` — property-based / fuzzing campaign evidence.
@@ -122,6 +124,11 @@ Introspect the live schema, forms, and bounds directly from the binary:
      from an `:observation-kind` event. The model fixes the required cases.
   10. `:finite-system` — compare a closed `:system` with a separately
       recorded candidate model from the named `:observation-kind`.
+  11. `:contract-review` — match a reviewer and a digest of the declared contract.
+  12. `:history-suite` — compare ordered observations and named fault controls
+      with a referenced finite system.
+  13. `:finite-refinement` — check the start, replies and projected successors
+      across every reachable concrete state of that system.
 - `(defproof id & opts)`, `(defwitness id & opts)` and `(defmutant id & opts)`
   declare a property to prove, a reachable example or a deliberately false
   property. Group them with `(defformal-suite id :declarations [...])`.
@@ -180,6 +187,31 @@ states the next input gives the same reply and successor, so the induction
 continues. A declaration can still omit a real input, effect or interleaving.
 Review the contract and observation producer separately from candidate
 changes. An architecture map can help locate those review boundaries.
+
+### Check code that keeps hidden state
+
+Use `(history-gate project-id system campaign *inputs*)` to require a
+matching review before `next` offers the implementation task. The campaign
+sets `:reviewer`, the input depth `:through` and named `:controls`.
+Each control specifies the exact symptom a deliberately faulty variant
+must exhibit. The controller supplies `review`, `subject`, `model` and
+`runs` blobs. [See the receipt formats and replay commands](../examples/history-checks/README.md#connect-an-implementation).
+
+Use `(refinement-gate project-id system campaign concrete *inputs*)`
+when a finite state description captures all behavior relevant to the
+contract. The `concrete` declaration fixes `:initial`, `:states` and
+`:projection`. The additional `concrete` blob supplies the measured start
+and concrete steps. A reachable mismatch denies, a missing reachable step
+defers in the absence of violations, and duplicate steps are invalid.
+The [fare reader](../examples/history-checks/refined.axl) demonstrates
+how to distinguish hidden counter states with identical visible labels.
+
+In a custom v2 harness, require the refinement, its `:finite-system` model,
+a `:history-suite` referring to that model and the contract review on the
+same task. Use a `:review-required` spec. For each required review the task
+must directly depend on a task requiring that review under the same spec.
+The controller must authenticate reviewers and protect the measurements.
+Always enforce the final gate verdict, even if an individual check passes.
 
 ## Kleene $K_3$ Stratified Logic, Open-World Guards & Quarantine
 

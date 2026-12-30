@@ -33,7 +33,7 @@
 
 (defun dsl-macros-catalog ()
   '(("defspec" "(defspec id revision state & opts)" "Declare a specification revision artifact.")
-    ("defobligation" "(defobligation id kind & opts)" "Declare a typed verification obligation (:test-suite, :simulation, :property, :fault-matrix, :trace-invariant, :horn-goal, :model-check, :relation-table, :finite-system, :formal-proof).")
+    ("defobligation" "(defobligation id kind & opts)" "Declare a typed verification obligation (:test-suite, :simulation, :property, :fault-matrix, :trace-invariant, :horn-goal, :model-check, :relation-table, :finite-system, :contract-review, :history-suite, :finite-refinement, :formal-proof).")
     ("deffault-matrix" "(deffault-matrix prefix & {:keys [faults topologies durations suite profile]})" "Generate Cartesian fault-injection obligations deterministically.")
     ("deftask" "(deftask id & opts)" "Declare a dependency-linked deliverable task with scope prefixes and obligations.")
     ("defrule" "(defrule name head :- body...)" "Declare a stratified Horn clause rule rewriting ?var logic variables to :?var keywords.")
@@ -48,6 +48,8 @@
     ("must-run" "(must-run id trace & opts)" "Require a nonempty vector of [input output] steps from the initial state. Optional :end state.")
     ("must-not-run" "(must-not-run id trace & opts)" "Forbid a particular input/output trace from the initial state. Optional :end state.")
     ("system-gate" "(system-gate project-id system model-blob)" "Build a v2 finite-system harness from an independent JSON [initial, transitions] candidate blob.")
+    ("history-gate" "(history-gate project-id system campaign *inputs*)" "Require a contract review, an independent finite model and bounded implementation runs with named fault controls.")
+    ("refinement-gate" "(refinement-gate project-id system campaign concrete *inputs*)" "Extend the reviewed history gate with a finite state projection and check all reachable concrete steps.")
     ("defrelation" "(defrelation id & opts)" "Declare a Canonical v1 finite Cartesian relation-table model.")
     ("defproof" "(defproof id & opts)" "Declare a Canonical v1 symbolic proof obligation (premise sat, negated conclusion unsat).")
     ("defwitness" "(defwitness id & opts)" "Declare a Canonical v1 symbolic reachability witness (premise and conclusion sat).")

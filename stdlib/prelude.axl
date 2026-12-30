@@ -237,3 +237,37 @@
                 :payload {:kind :system/model
                           :rows [(json-parse (:text model-blob))]}}]
               [])))
+
+;;; The controller supplies the review and expected subject independently.
+;;; Keep both outside the contract so a fresh run cannot change review scope.
+(defn reviewed-system [project-id system campaign inputs refinement]
+  (let [subject (get inputs "subject")
+        checks [(defobligation "review" :contract-review
+                  :reviewer (:reviewer campaign) :observation-kind :system/review)
+                (defobligation "behavior" :finite-system
+                  :system system :observation-kind :system/model)
+                (defobligation "histories" :history-suite :model "behavior"
+                  :campaign (dissoc campaign :reviewer) :observation-kind :system/runs)]
+        obligations (if refinement (conj checks refinement) checks)
+        names ["review" "model" "runs"]]
+    (defharness project-id
+      :specs [(defspec "system" "r1" :review-required)]
+      :tasks [(deftask "review-design" :spec "system" :obligations #{"review"})
+              (deftask "check-system" :spec "system" :scope #{"src/"}
+                :depends-on #{"review-design"}
+                :obligations (set (for [ob obligations] (:id ob))))]
+      :obligations obligations
+      :candidate (if subject {:contract-digest :auto :source-digest (json-parse (:text subject))} nil)
+      :events
+      (for [name (if refinement (conj names "concrete") names) :when (get inputs name)]
+        {:id name :type :observation-recorded
+         :payload {:kind (keyword "system" name)
+                   :rows [(json-parse (:text (get inputs name)))]}}))))
+
+(defn history-gate [project-id system campaign inputs]
+  (reviewed-system project-id system campaign inputs nil))
+
+(defn refinement-gate [project-id system campaign concrete inputs]
+  (reviewed-system project-id system campaign inputs
+    (defobligation "refinement" :finite-refinement :model "behavior"
+      :concrete concrete :observation-kind :system/concrete)))

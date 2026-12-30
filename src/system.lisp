@@ -6,7 +6,10 @@
   (:nicknames #:axsys)
   (:use #:cl)
   (:export #:+max-pairs+ #:+max-trace-steps+ #:+max-label-length+
-           #:validate-system! #:check))
+           #:validate-system! #:check
+           #:+history-budget+ #:+max-history-length+
+           #:plan-histories #:check-histories #:check-review #:digest!
+           #:validate-refinement! #:check-refinement))
 
 (in-package #:axiom.system)
 

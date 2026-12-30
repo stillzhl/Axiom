@@ -319,6 +319,13 @@
       ((axv:kw-is reason nil "requirement-violated")
        (format out "**First disagreement** · See simulation ~A.~%~%" (system-text (field problem "id")))))))
 
+(defun show-aliases (out aliases)
+  (when (plusp (hash-table-count aliases))
+    (format out "#### Diagram labels~%~%")
+    (dolist (name (sort (loop for k being the hash-keys of aliases collect k) #'axc:utf16<))
+      (format out "- ~A means ~A~%" (gethash name aliases) (code name :literal t)))
+    (terpri out)))
+
 (defun show-system (out system report)
   (let ((aliases (make-hash-table :test #'equal))
         (missing (items (field report "missing")))
@@ -349,11 +356,7 @@
           do (unless (axv:ax-equal (field claim "id") (field result "id"))
                (axv:operational! "Requirement and result IDs differ" nil))
              (show-trace-result out claim result aliases i))
-    (when (plusp (hash-table-count aliases))
-      (format out "#### Diagram labels~%~%")
-      (dolist (name (sort (loop for k being the hash-keys of aliases collect k) #'axc:utf16<))
-        (format out "- ~A means ~A~%" (gethash name aliases) (code name :literal t)))
-      (terpri out))
+    (show-aliases out aliases)
     (format out "**Model boundary** · The check covers the declared deterministic model, including rules for unreachable states. ")
     (format out "Equal starts and identical transitions imply identical behavior for every finite input sequence. ")
     (format out "Runtime behavior, atomicity and progress need separate evidence.~%~%")
@@ -383,6 +386,93 @@
     (show-scope out)
     (format out "~%Report digest ~A~%" (code (label (field report "digest"))))))
 
+(defun show-contract-review (out report)
+  (format out "Required reviewer ~A. The record must match contract ~A.~%~%"
+          (system-text (field report "reviewer"))
+          (system-text (field report "contract-digest")))
+  (format out "The controller must authenticate the reviewer and establish when review happened.~%"))
+
+(defun show-histories (out report)
+  (let ((controls (items (field report "controls")))
+        (problem (field report "counterexample"))
+        (missing (items (field report "missing")))
+        (subject (field report "subject-digest")))
+    (format out "**~A of ~A runs checked.** The plan includes every nonempty input sequence through length ~A and all named scenarios and controls.~%~%"
+            (label (field report "observed")) (label (field report "expected"))
+            (label (field report "through")))
+    (when problem
+      (format out "**Shortest failing prefix** · ~A · step ~A · ~A~%~%"
+              (system-text (field problem "variant")) (label (field problem "step"))
+              (system-text (field problem "reason")))
+      (format out "| Step | Before | Input | Reply | After |~%| --- | --- | --- | --- | --- |~%")
+      (loop for row in (items (field problem "steps")) for n from 1
+            do (format out "| ~D | ~{~A~^ | ~} |~%" n (mapcar #'system-text (items row))))
+      (format out "| Expected last step | ~{~A~^ | ~} |~%~%"
+              (mapcar #'system-text (items (field problem "expected")))))
+    (when missing
+      (format out "~D missing run~:P. First required run ~A with inputs ~A.~%~%"
+              (length missing) (system-text (arg (first missing) 0))
+              (system-text (arg (first missing) 1))))
+    (format out "### Fault controls · ~A of ~D detected~%~%"
+            (label (field report "detected")) (length controls))
+    (format out "Each control requires a matching healthy run. Only the final step may differ.~%~%")
+    (format out "| Fault | Inputs | Required faulty reply | Next state | Result |~%| --- | --- | --- | --- | --- |~%")
+    (dolist (control controls)
+      (format out "| ~A | ~A | ~A | ~A | ~A |~%"
+              (system-text (field control "id"))
+              (system-text (field control "inputs"))
+              (system-text (arg (field control "expect") 0))
+              (system-text (arg (field control "expect") 1))
+              (system-text (field control "status"))))
+    (when subject (format out "~%Expected subject ~A.~%" (system-text subject)))
+    (format out "~%**Bounded evidence.** These observations cannot establish agreement on longer, untested histories or authenticate the producer.~%")))
+
+(defun show-refinement (out concrete report)
+  (let* ((projection (items (field report "projection")))
+         (reachable (items (field report "reachable")))
+         (missing (items (field report "missing")))
+         (failure (field report "counterexample"))
+         (start (field report "initial"))
+         (matched (axv:kw-is (field report "result") nil "allow")))
+    (cond
+      (matched
+       (format out "**All finite input sequences.** Equal starts under projection and agreement at every reachable step imply equal replies and projected final states by induction.~%~%"))
+      (failure
+       (let ((expected (field failure "expected")) (actual (field failure "actual"))
+             (steps (items (field failure "steps"))))
+         (if steps
+             (progn
+               (format out "**Shortest observed failure at step ~D.** The model requires reply ~A and state ~A. The concrete machine returned ~A and projected to ~A.~%~%"
+                       (length steps) (system-text (arg expected 0)) (system-text (arg expected 1))
+                       (system-text (arg actual 0)) (system-text (arg actual 1)))
+               (when (<= (length steps) 12)
+                 (let ((aliases (make-hash-table :test #'equal)))
+                   (show-simulation out steps aliases nil nil)
+                   (show-aliases out aliases)))
+               (format out "| Step | Concrete state | Input | Reply | Next concrete state |~%| --- | --- | --- | --- | --- |~%")
+               (loop for row in steps for i from 1
+                     do (format out "| ~D | ~{~A~^ | ~} |~%" i (mapcar #'system-text (items row))))
+               (terpri out))
+             (format out "**Initial state mismatch.** Expected ~A and observed ~A before any input.~%~%"
+                     (system-text expected) (system-text actual)))))
+      (t (format out "Evidence is incomplete. Agreement on all input sequences remains open.~%~%")))
+    (format out "The contract requires concrete start ~A. " (system-text (field concrete "initial")))
+    (if start
+        (format out "From ~A the checker found ~D of ~D declared states and checked ~A of ~A outgoing transitions.~%~%"
+                (system-text start) (length reachable) (length projection)
+                (label (field report "observed")) (label (field report "expected")))
+        (format out "No current concrete observation was used.~%~%"))
+    (when missing
+      (format out "The first missing input is ~A in ~A. Additional states may still be reachable.~%~%"
+              (system-text (arg (first missing) 1)) (system-text (arg (first missing) 0))))
+    (format out "| Concrete state | Model state | Reached |~%| --- | --- | --- |~%")
+    (dolist (entry projection)
+      (format out "| ~A | ~A | ~A |~%" (system-text (arg entry 0)) (system-text (arg entry 1))
+              (cond ((member (arg entry 0) reachable :test #'axv:ax-equal) "Yes")
+                    ((or (null start) missing) "Unknown")
+                    (t "No"))))
+    (format out "~%**Proof boundary.** The result covers the supplied deterministic machine from its start. Applying it to running code requires complete state capture and faithful atomic steps.~%")))
+
 (defun harness-markdown (harness decision)
   (with-output-to-string (out)
     (format out "# Correctness review for ~A~%~%**~A**~%"
@@ -401,6 +491,9 @@
                      (cond ((axv:kw-is kind nil "formal-proof") "Model checks")
                            ((axv:kw-is kind nil "relation-table") "Observed behavior")
                            ((axv:kw-is kind nil "finite-system") "Finite system")
+                           ((axv:kw-is kind nil "contract-review") "Contract review")
+                           ((axv:kw-is kind nil "history-suite") "Implementation histories")
+                           ((axv:kw-is kind nil "finite-refinement") "Finite refinement")
                            (t "Obligation"))
                      (code (label id)) (string-capitalize (label (field result "obligation/truth")))
                      (code (label (field result "obligation/reason"))))
@@ -409,6 +502,10 @@
                     (show-declarations out (or (field ob "suite") ob) report))
                    ((axv:kw-is kind nil "relation-table")
                     (show-table out (field ob "relation") report))
+                   ((axv:kw-is kind nil "contract-review") (show-contract-review out report))
+                   ((axv:kw-is kind nil "history-suite") (show-histories out report))
+                   ((axv:kw-is kind nil "finite-refinement")
+                    (show-refinement out (field ob "concrete") report))
                    ((axv:kw-is kind nil "finite-system")
                     (show-system out (field ob "system") report))))
     (when (items (field decision "invariants"))
