@@ -383,6 +383,47 @@
     (show-scope out)
     (format out "~%Report digest ~A~%" (code (label (field report "digest"))))))
 
+(defun show-contract-review (out report)
+  (format out "Required reviewer ~A. The record must match contract ~A.~%~%"
+          (system-text (field report "reviewer"))
+          (system-text (field report "contract-digest")))
+  (format out "The controller must authenticate the reviewer and establish when review happened.~%"))
+
+(defun show-histories (out report)
+  (let ((controls (items (field report "controls")))
+        (problem (field report "counterexample"))
+        (missing (items (field report "missing")))
+        (subject (field report "subject-digest")))
+    (format out "**~A of ~A runs checked.** The plan includes every nonempty input sequence through length ~A and all named scenarios and controls.~%~%"
+            (label (field report "observed")) (label (field report "expected"))
+            (label (field report "through")))
+    (when problem
+      (format out "**Shortest failing prefix** · ~A · step ~A · ~A~%~%"
+              (system-text (field problem "variant")) (label (field problem "step"))
+              (system-text (field problem "reason")))
+      (format out "| Step | Before | Input | Reply | After |~%| --- | --- | --- | --- | --- |~%")
+      (loop for row in (items (field problem "steps")) for n from 1
+            do (format out "| ~D | ~{~A~^ | ~} |~%" n (mapcar #'system-text (items row))))
+      (format out "| Expected last step | ~{~A~^ | ~} |~%~%"
+              (mapcar #'system-text (items (field problem "expected")))))
+    (when missing
+      (format out "~D missing run~:P. First required run ~A with inputs ~A.~%~%"
+              (length missing) (system-text (arg (first missing) 0))
+              (system-text (arg (first missing) 1))))
+    (format out "### Fault controls · ~A of ~D detected~%~%"
+            (label (field report "detected")) (length controls))
+    (format out "Each control requires a matching healthy run. Only the final step may differ.~%~%")
+    (format out "| Fault | Inputs | Required faulty reply | Next state | Result |~%| --- | --- | --- | --- | --- |~%")
+    (dolist (control controls)
+      (format out "| ~A | ~A | ~A | ~A | ~A |~%"
+              (system-text (field control "id"))
+              (system-text (field control "inputs"))
+              (system-text (arg (field control "expect") 0))
+              (system-text (arg (field control "expect") 1))
+              (system-text (field control "status"))))
+    (when subject (format out "~%Expected subject ~A.~%" (system-text subject)))
+    (format out "~%**Bounded evidence.** These observations cannot establish agreement on longer, untested histories or authenticate the producer.~%")))
+
 (defun harness-markdown (harness decision)
   (with-output-to-string (out)
     (format out "# Correctness review for ~A~%~%**~A**~%"
@@ -401,6 +442,8 @@
                      (cond ((axv:kw-is kind nil "formal-proof") "Model checks")
                            ((axv:kw-is kind nil "relation-table") "Observed behavior")
                            ((axv:kw-is kind nil "finite-system") "Finite system")
+                           ((axv:kw-is kind nil "contract-review") "Contract review")
+                           ((axv:kw-is kind nil "history-suite") "Implementation histories")
                            (t "Obligation"))
                      (code (label id)) (string-capitalize (label (field result "obligation/truth")))
                      (code (label (field result "obligation/reason"))))
@@ -409,6 +452,8 @@
                     (show-declarations out (or (field ob "suite") ob) report))
                    ((axv:kw-is kind nil "relation-table")
                     (show-table out (field ob "relation") report))
+                   ((axv:kw-is kind nil "contract-review") (show-contract-review out report))
+                   ((axv:kw-is kind nil "history-suite") (show-histories out report))
                    ((axv:kw-is kind nil "finite-system")
                     (show-system out (field ob "system") report))))
     (when (items (field decision "invariants"))

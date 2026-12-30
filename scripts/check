@@ -817,6 +817,8 @@ if command -v python3 >/dev/null 2>&1; then
   printf 'running the 0015 finite system and architecture checks\n'
   python3 -I test/test_system_completeness.py
   python3 -I test/test_system_architecture.py
+  printf 'running the 0016 reviewed contract and history checks\n'
+  python3 -I test/test_history_checks.py
 else
-  printf '0013 and 0015 CLI checks skipped: python3 unavailable\n'
+  printf '0013, 0015 and 0016 CLI checks skipped: python3 unavailable\n'
 fi

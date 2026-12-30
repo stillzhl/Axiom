@@ -53,6 +53,7 @@
                     "src/relation.lisp"
                     "src/smt.lisp"
                     "src/system.lisp"
+                    "src/histories.lisp"
                     "src/harness.lisp"
                     "src/review.lisp"
                     "src/ingest.lisp"

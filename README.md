@@ -297,6 +297,39 @@ connects that step to its caller, component, source and affected requirements.
 The guarantee covers the submitted atomic model. Relating that model to
 running code requires separate evidence.
 
+### 6. Check whether the gate catches a known bug
+
+A fare reader can pass every state/input check and still admit a fourth tap
+on a spent pass. Its retry counter survives between calls. Declare a case
+that exposes that hidden state, then require the gate to catch it.
+
+```clojure
+(history-gate "synth-transit" single-ride-pass
+  {:reviewer "synthetic-fare-reviewer"
+   :through 2
+   :controls [{:id "retry-credit"
+               :inputs ["tap" "tap" "tap" "tap"]
+               :expect ["admitted" "spent"]}]}
+  *inputs*)
+```
+
+The control describes the **faulty** last step. The healthy reader must
+reject the fourth tap. Axiom checks all shorter inputs through length two,
+the named requirements and the control sequence on both readers.
+
+```sh
+python3 -I examples/history-checks/run.py --format markdown
+python3 -I examples/history-checks/run.py --broken --format markdown
+python3 -I examples/history-checks/run.py agent-gate --surviving-control
+```
+
+The first run allows. The second catches the free ride. The third denies
+because the fault injection stopped working. All three pass the original
+four table checks. Without a matching review record, `axiom next` keeps
+the implementation task waiting. The example uses a synthetic record.
+The [walkthrough and adapter format](examples/history-checks/README.md)
+show how to protect the review and replay observations in your own project.
+
 ## Reproducible 10-Scenario Agent Verification Benchmark
 
 Run the offline, zero-network synthetic benchmark suite

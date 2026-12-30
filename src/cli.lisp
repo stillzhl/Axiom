@@ -19,8 +19,9 @@
     "message" (axv:make-ax-str
                (concatenate 'string
                             "axiom {validate|evaluate|status|next} --input SCENARIO.edn"
-                            " | axiom evaluate --input HARNESS.axl [--format edn|json|markdown]"
-                            " | axiom explain --input SCENARIO.edn [--decision DECISION_ID]"
+                            " | axiom evaluate --input HARNESS.axl [--blob name=path ...] [--format edn|json|markdown]"
+                            " | axiom {status|next} --input HARNESS.axl [--blob name=path ...]"
+                            " | axiom explain --input PATH [--blob name=path ...] [--decision DECISION_ID]"
                             " | axiom replay --ledger LEDGER.db [--through SEQ]"
                             " | axiom replay --bundle BUNDLE.edn"
                             " | axiom export-bundle --ledger LEDGER.db --output BUNDLE.edn [--through SEQ]")))))
@@ -381,35 +382,27 @@
               (values code (axreview:harness-markdown val dec) t)
               (values code dec)))))))
 
-(defun cmd-status (operands)
-  (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
-      (let ((val (load-scenario-or-harness! (second operands))))
-        (values 0 (if (axh:is-v2-harness-p val)
-                      (axh:status-harness val)
-                      (axk1:status-report val))))
-      (usage)))
-
-(defun cmd-next (operands)
-  (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
-      (let ((val (load-scenario-or-harness! (second operands))))
-        (values 0 (if (axh:is-v2-harness-p val)
-                      (axh:next-harness val)
-                      (axk1:next-report val))))
-      (usage)))
-
-(defun cmd-explain (operands)
-  (let ((n (length operands)))
-    (if (and (member n '(2 4))
-             (string= (first operands) "--input")
-             (stringp (second operands))
-             (or (= n 2)
-                 (and (= n 4) (string= (third operands) "--decision") (stringp (fourth operands)))))
-        (let* ((val (load-scenario-or-harness! (second operands)))
-               (id (fourth operands)))
-          (values 0 (if (axh:is-v2-harness-p val)
-                        (axh:explain-harness val id)
-                        (axk1:explain-decision (axk1:evaluate val) id))))
-        (usage))))
+(defun cmd-report (command operands)
+  (multiple-value-bind (opts multis valid)
+      (parse-multi-flag-pairs operands
+                              (if (eq command :explain) '("--input" "--decision") '("--input"))
+                              :multi-flags '("--blob"))
+    (unless (and valid (gethash "--input" opts))
+      (return-from cmd-report (usage)))
+    (multiple-value-bind (inputs digests) (load-blobs! (gethash "--blob" multis))
+      (let* ((val (load-scenario-or-harness! (gethash "--input" opts) :inputs inputs))
+             (id (gethash "--decision" opts))
+             (blobs (unless (axv:ax-empty-p digests) digests)))
+        (values 0
+                (if (axh:is-v2-harness-p val)
+                    (ecase command
+                      (:status (axh:status-harness val :blob-digests blobs))
+                      (:next (axh:next-harness val :blob-digests blobs))
+                      (:explain (axh:explain-harness val id :blob-digests blobs)))
+                    (ecase command
+                      (:status (axk1:status-report val))
+                      (:next (axk1:next-report val))
+                      (:explain (axk1:explain-decision (axk1:evaluate val) id)))))))))
 
 (defun cmd-macroexpand (operands)
   (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
@@ -1312,9 +1305,9 @@
               (cond
                 ((string= command "validate") (cmd-validate operands))
                 ((string= command "evaluate") (cmd-evaluate operands fmt))
-                ((string= command "status") (cmd-status operands))
-                ((string= command "next") (cmd-next operands))
-                ((string= command "explain") (cmd-explain operands))
+                ((string= command "status") (cmd-report :status operands))
+                ((string= command "next") (cmd-report :next operands))
+                ((string= command "explain") (cmd-report :explain operands))
                 ((string= command "replay") (cmd-replay operands))
                 ((string= command "export-bundle") (cmd-export-bundle operands))
                 ((string= command "observe-git") (cmd-observe-git operands))

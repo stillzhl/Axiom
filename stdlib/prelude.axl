@@ -237,3 +237,27 @@
                 :payload {:kind :system/model
                           :rows [(json-parse (:text model-blob))]}}]
               [])))
+
+;;; The controller supplies the review and expected subject independently.
+;;; Keep both outside the contract so a fresh run cannot change review scope.
+(defn history-gate [project-id system campaign inputs]
+  (let [subject (get inputs "subject")]
+    (defharness project-id
+      :specs [(defspec "system" "r1" :review-required)]
+      :tasks [(deftask "review-design" :spec "system" :obligations #{"review"})
+              (deftask "check-system" :spec "system" :scope #{"src/"}
+                :depends-on #{"review-design"}
+                :obligations #{"review" "behavior" "histories"})]
+      :obligations
+      [(defobligation "review" :contract-review
+         :reviewer (:reviewer campaign) :observation-kind :system/review)
+       (defobligation "behavior" :finite-system
+         :system system :observation-kind :system/model)
+       (defobligation "histories" :history-suite :model "behavior"
+         :campaign (dissoc campaign :reviewer) :observation-kind :system/runs)]
+      :candidate (if subject {:contract-digest :auto :source-digest (json-parse (:text subject))} nil)
+      :events
+      (for [name ["review" "model" "runs"] :when (get inputs name)]
+        {:id name :type :observation-recorded
+         :payload {:kind (keyword "system" name)
+                   :rows [(json-parse (:text (get inputs name)))]}}))))

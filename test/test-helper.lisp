@@ -19,6 +19,7 @@
                  "relation.lisp"
                  "smt.lisp"
                  "system.lisp"
+                 "histories.lisp"
                  "harness.lisp"
                  "review.lisp"
                  "ingest.lisp"
