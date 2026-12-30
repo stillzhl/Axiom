@@ -822,6 +822,60 @@ if command -v python3 >/dev/null 2>&1; then
   printf 'running the 0017 finite refinement and independent reference checks\n'
   python3 -I test/test_finite_refinement.py
   python3 -I test/refinement_reference.py
+  printf 'running the 0018 evidence-binding acceptance, differential oracle, and .axl meta-harness checks\n'
+  python3 -I test/test_evidence_binding.py
+  python3 -I test/system_reference.py
+  python3 -I - <<'PY'
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+axiom = Path("scripts/axiom")
+ex = Path("examples/evidence-binding")
+
+def run(args):
+    r = subprocess.run([str(axiom), *args], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+def run_tmp(src):
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "mut.axl"
+        p.write_text(src, encoding="utf-8")
+        return run(["evaluate", "--input", str(p), "--format", "json"])
+
+for f, exp in (("01-bootstrap-defer.axl", 3),
+               ("02-adversarial-counterexamples-deny.axl", 2),
+               ("03-verified-target-allow.axl", 0)):
+    rc, out, err = run(["validate", "--input", str(ex / f), "--format", "json"])
+    assert rc == 0 and json.loads(out)["valid?"] is True, (f, rc, out, err)
+    rc, out, err = run(["evaluate", "--input", str(ex / f), "--format", "json"])
+    assert rc == exp, (f, rc, exp, out[:400], err[:400])
+    if exp != 3:
+        assert "forall-empty-complete" not in out, f
+
+s3 = (ex / "03-verified-target-allow.axl").read_text(encoding="utf-8")
+head3, tail3 = s3.split('(defspec0018-harness "spec-0018-verified-allow"', 1)
+def mutate_tail(new_tail):
+    return head3 + '(defspec0018-harness "spec-0018-verified-allow"' + new_tail
+
+# M1/M2/M3/M5 mutation probes: zero mutated copies may exit 0
+probes = [
+    ("m1-passed-false", mutate_tail(tail3.replace(":passed? true", ":passed? false", 1)), 2),
+    ("m1-fresh-false", mutate_tail(tail3.replace(":fresh? true", ":fresh? false", 1)), 3),
+    ("m1-digest-tamper", mutate_tail(tail3.replace(":contract-digest :auto", ':contract-digest "sha256:' + '0'*64 + '"', 1)), 3),
+    ("m1-low-seeds", mutate_tail(tail3.replace(":seed-count 100", ":seed-count 99", 1)), 3),
+    ("m2-incomplete-obs", mutate_tail(tail3.replace(":complete? true", ":complete? false", 1)), 3),
+    ("m2-drop-build-eval", mutate_tail(tail3.replace('[:receipt-eval "build-a-model" :model "c2" "c2" "subj-a" "subj-a" :allow 4 :none]', '', 1)), 2),
+    ("m3-spoof-head", mutate_tail(tail3.replace('[:binding/receipt-audit "run-1"]', '[:binding/receipt-audit "run-1"]\n[:swapped-subject-admitted "x"]', 1)), 4),
+    ("m5-orphan-current-fail", mutate_tail(tail3.replace('[:binding/receipt-audit "run-1"]', '[:binding/receipt-audit "run-1"]\n[:receipt-eval "build-a" :runs "c2" "c2" "subj-a" "subj-a" :deny 0 :surviving-control]', 1)), 2),
+    ("m5-unknown-defect", mutate_tail(tail3.replace('[:binding/envelope-and-stale-audit "run-1"]', '[:binding/envelope-and-stale-audit "run-1"]\n[:envelope-eval "env-unlisted" :unlisted-defect :allow]', 1)), 2),
+]
+for name, src, exp in probes:
+    rc, out, err = run_tmp(src)
+    assert rc == exp, (name, rc, exp, out[:300], err[:300])
+print(f"0018 .axl gates (defer=3, deny=2, allow=0) + {len(probes)}/{len(probes)} mutation probes passed")
+PY
 else
-  printf '0013, 0015, 0016 and 0017 CLI checks skipped: python3 unavailable\n'
+  printf '0013, 0015, 0016, 0017 and 0018 CLI checks skipped: python3 unavailable\n'
 fi

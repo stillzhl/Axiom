@@ -38,6 +38,16 @@
                "Expected nonblank finite-system text of at most 256 characters" nil)
   (axv:ax-str-val v))
 
+(defun digest! (value)
+  (axv:ensure! (and (axv:ax-str-p value) (axv:digest-str-p (axv:ax-str-val value)))
+               "Expected a sha256 digest" nil)
+  value)
+
+(defun single-receipt! (rows)
+  (axv:ensure! (and (axv:ax-vec-p rows) (<= (axv:ax-count rows) 1))
+               "At most one receipt is permitted per observation source" nil)
+  (unless (axv:ax-empty-p rows) (item rows 0)))
+
 (defun vocabulary! (system name)
   (let ((values (field system name))
         (index (make-hash-table :test #'equal)))
@@ -139,6 +149,39 @@
         (in-domain! initial states "states")
         (values initial (transition-index! (svref pair 1) states inputs outputs)))))
 
+(defun bound-model-receipt! (models)
+  "Validate bound model receipt wire format and duplicates before staleness checks."
+  (axv:check-strict-data! models)
+  (let ((receipt (single-receipt! models)))
+    (when receipt
+      (when (and (axv:ax-vec-p receipt) (= (axv:ax-count receipt) 2))
+        (axv:invalid!
+         "Bound finite-system obligation requires [contract-digest subject-digest initial transitions], not legacy [initial transitions]"
+         (axv:ax-map-of "reason" (axv:kw "legacy-model-receipt"))))
+      (let* ((cells (tuple! receipt 4
+                            "Expected bound model receipt [contract-digest subject-digest initial transitions]"))
+             (rows (svref cells 3))
+             (seen (make-hash-table :test #'equal)))
+        (digest! (svref cells 0))
+        (digest! (svref cells 1))
+        (label! (svref cells 2))
+        (axv:ensure! (and (axv:ax-vec-p rows) (<= (axv:ax-count rows) +max-pairs+))
+                     "Expected a finite-system transition vector of at most 4096 rows" nil)
+        (loop for row across (axv:ax-vec-items rows)
+              for row-cells = (tuple! row 4 "Expected [state input output next-state]")
+              for state = (svref row-cells 0)
+              for input = (svref row-cells 1)
+              do (label! state)
+                 (label! input)
+                 (label! (svref row-cells 2))
+                 (label! (svref row-cells 3))
+                 (let ((key (pair-key state input)))
+                   (when (gethash key seen)
+                     (axv:invalid! "Duplicate finite-system transition"
+                                   (axv:ax-map-of "state" state "input" input)))
+                   (setf (gethash key seen) t)))))
+    receipt))
+
 (defun reachable (initial table inputs)
   "Breadth-first closure over known transitions in declared input order."
   (let ((seen (make-hash-table :test #'equal))
@@ -154,7 +197,7 @@
                      when row do (discover (item row 3)))))
     (axv:seq->ax-vec queue)))
 
-(defun simulate (req initial table)
+(defun simulate (req initial table &optional (missing-reason "missing-model"))
   "The first differing output refutes a word. A missing edge cannot refute it."
   (let* ((kind (field req "kind"))
          (possible (axv:kw-is kind nil "possible"))
@@ -167,7 +210,7 @@
                               "result" (axv:kw result) "reason" (axv:kw reason)
                               "steps" (axv:seq->ax-vec (nreverse steps))
                               "end" (or state axv:+nil+)))))
-      (unless initial (finish "defer" "missing-model"))
+      (unless initial (finish "defer" missing-reason))
       (loop for pair across (axv:ax-vec-items (field req "trace"))
             for row = (gethash (pair-key state (item pair 0)) table)
             do (unless row (finish "defer" "missing-transition"))
@@ -202,34 +245,55 @@
     (values (axv:seq->ax-vec (nreverse missing)) difference
             (axv:seq->ax-vec (nreverse ordered)))))
 
-(defun check (system models)
+(defun check (system models &key contract subject bound)
   "Check a single deterministic candidate. Validate before deciding anything.
    A concrete violation takes precedence over any missing evidence."
   (multiple-value-bind (spec states inputs outputs declared) (validate-system! system)
-    (multiple-value-bind (initial table) (candidate! models states inputs outputs)
+    (let ((stale nil)
+          (initial nil)
+          (table (make-hash-table :test #'equal)))
+      (if bound
+          (progn
+            (digest! contract)
+            (when subject (digest! subject))
+            (let ((receipt (bound-model-receipt! models)))
+              (setf stale
+                    (cond ((null subject) "missing-subject")
+                          ((null receipt) "missing-model")
+                          ((not (axv:ax-equal contract (item receipt 0))) "stale-contract")
+                          ((not (axv:ax-equal subject (item receipt 1))) "stale-subject")))
+              (unless stale
+                (let ((start (item receipt 2)))
+                  (in-domain! start states "states")
+                  (setf initial start
+                        table (transition-index! (item receipt 3) states inputs outputs))))))
+          (multiple-value-setq (initial table) (candidate! models states inputs outputs)))
       (multiple-value-bind (missing mismatch ordered) (compare-tables spec declared table)
         (let* ((start (field spec "initial"))
                (bad-start (and initial (not (axv:ax-equal initial start))))
+               (missing-reason (or stale "missing-model"))
                (results (loop for req across (axv:ax-vec-items (field spec "requirements"))
-                              collect (simulate req initial table)))
+                              collect (simulate req initial table missing-reason)))
                (failure (find-if (lambda (r) (axv:kw-is (field r "result") nil "deny"))
                                  results))
                (counterexample (cond
                                  (bad-start (axv:ax-map-of "expected" start "actual" initial))
                                  (mismatch mismatch)
                                  (failure failure)))
-               (reason (cond (bad-start "initial-mismatch")
+               (reason (cond (stale stale)
+                             (bad-start "initial-mismatch")
                              (mismatch "transition-mismatch")
                              (failure "requirement-violated")
                              ((null initial) "missing-model")
                              ((not (axv:ax-empty-p missing)) "incomplete-coverage")
                              (t "system-complete")))
                (result (cond (counterexample "deny")
-                             ((not (axv:ax-empty-p missing)) "defer")
+                             ((or stale (not (axv:ax-empty-p missing))) "defer")
                              (t "allow")))
                (report
                  (axv:ax-map-of
                   "mode" (axv:kw "finite-system")
+                  "binding" (axv:kw (if bound "bound" "legacy"))
                   "system-digest" (axv:make-ax-str (axc:digest spec))
                   "model-digest" (if initial
                                      (axv:make-ax-str (axc:digest (axv:ax-vec-of initial ordered)))
@@ -242,6 +306,9 @@
                   "reachable" (reachable initial table (axv:ax-vec-items (field spec "inputs")))
                   "missing" missing
                   "requirements" (axv:seq->ax-vec results))))
+          (when bound
+            (setf report (axv:ax-map-assoc-kw report "contract-digest" contract)
+                  report (axv:ax-map-assoc-kw report "subject-digest" (or subject axv:+nil+))))
           (if counterexample
               (axv:ax-map-assoc-kw report "counterexample" counterexample)
               report))))))

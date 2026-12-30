@@ -8,16 +8,6 @@
 (axv:defschema campaign-shape! "history campaign" ("through" "controls"))
 (axv:defschema control-shape! "history control" ("id" "inputs" "expect"))
 
-(defun digest! (value)
-  (axv:ensure! (and (axv:ax-str-p value) (axv:digest-str-p (axv:ax-str-val value)))
-               "Expected a sha256 digest" nil)
-  value)
-
-(defun single-receipt! (rows)
-  (axv:ensure! (and (axv:ax-vec-p rows) (<= (axv:ax-count rows) 1))
-               "At most one receipt is permitted per observation source" nil)
-  (unless (axv:ax-empty-p rows) (item rows 0)))
-
 (defun check-review (reviewer contract rows)
   (let ((receipt (single-receipt! rows)))
     (when receipt
