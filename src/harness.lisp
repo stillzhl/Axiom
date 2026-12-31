@@ -22,12 +22,13 @@
     ("finite-refinement" "Compare every reachable concrete step to its projected model transition.")
     ("history-suite" "Check observed histories and the exact symptoms of named fault controls.")
     ("finite-system" "Check a complete finite transition table, initial state and connected required or forbidden traces. Optional :binding :bound requires [contractDigest, subjectDigest, initial, transitions]; standalone default :legacy replays [initial, transitions].")
+    ("fault-injection" "Digest-bound declarative failure injection campaign verifying baseline health, negative-control fault detection, and fault tolerance/recovery.")
     ("relation-table" "Finite Cartesian relation-table completeness and row-invariant check.")
     ("formal-proof" "Bounded SMT-LIB2 formal proof, witness, or mutant suite evaluated live or against digest-bound evidence.")))
 
 (defparameter +valid-obligation-kinds+
   '("test-suite" "simulation" "property" "fault-matrix"
-    "trace-invariant" "horn-goal" "model-check" "relation-table" "finite-system" "contract-review" "history-suite" "finite-refinement" "formal-proof"))
+    "trace-invariant" "horn-goal" "model-check" "relation-table" "finite-system" "contract-review" "history-suite" "finite-refinement" "fault-injection" "formal-proof"))
 
 (defun truth-values-catalog ()
   '(("satisfied" "Kleene K3 true: positively established by fresh pinned evidence or ground facts.")
@@ -70,11 +71,11 @@
 (defun canonical-contract-basis (harness)
   (let ((keys '("schema/version" "project/id" "specs" "tasks" "obligations"
                 "rules" "invariants" "gates" "required-observations")))
-    (axv:ax-map-select-keys
-     harness
-     (if (axv:ax-map-contains-kw? harness "exclusions")
-         (append keys '("exclusions"))
-         keys))))
+    (when (axv:ax-map-contains-kw? harness "exclusions")
+      (setf keys (append keys '("exclusions"))))
+    (when (axv:ax-map-contains-kw? harness "architecture")
+      (setf keys (append keys '("architecture"))))
+    (axv:ax-map-select-keys harness keys)))
 
 (defun resolve-digest-field (val computed-digest)
   (if (and val (auto-kw-p val) computed-digest)
@@ -194,7 +195,7 @@
 (defparameter +allowed-harness-top-keys+
   '("schema/version" "project/id" "specs" "tasks" "obligations"
     "rules" "invariants" "gates" "events" "required-observations"
-    "policy" "candidate" "changes" "task" "now" "facts" "blob-bindings" "exclusions"))
+    "policy" "candidate" "changes" "task" "now" "facts" "blob-bindings" "exclusions" "architecture"))
 
 (axv:defschema finite-obligation-shape! "finite-system obligation"
     ("id" "kind" "system" "observation-kind") ("binding"))
@@ -206,6 +207,9 @@
 
 (axv:defschema refinement-obligation-shape! "finite-refinement obligation"
     ("id" "kind" "model" "concrete" "observation-kind"))
+
+(axv:defschema fault-injection-obligation-shape! "fault-injection obligation"
+    ("id" "kind" "model" "campaign" "observation-kind"))
 
 (defun check-refinement-links! (ob tasks specs obligations)
   ;; Raw harnesses must preserve the same review prerequisite and the
@@ -242,13 +246,14 @@
         (axv:ensure! used "Refinement requires a reviewed task" nil)))))
 
 (defun referenced-finite-system-ids (harness)
-  "Collect string :model IDs referenced by :history-suite or :finite-refinement obligations."
+  "Collect string :model IDs referenced by :history-suite, :finite-refinement, or :fault-injection obligations."
   (let ((ids (make-hash-table :test #'equal)))
     (dolist (ob (coll-items (axv:ax-map-get-kw harness "obligations")) ids)
       (when (axv:ax-map-p ob)
         (let ((kind (axv:ax-map-get-kw ob "kind")))
           (when (or (axv:kw-is kind nil "history-suite")
-                    (axv:kw-is kind nil "finite-refinement"))
+                    (axv:kw-is kind nil "finite-refinement")
+                    (axv:kw-is kind nil "fault-injection"))
             (let ((ref (axv:ax-map-get-kw ob "model")))
               (when (axv:ax-str-p ref)
                 (setf (gethash (axv:ax-str-val ref) ids) t)))))))))
@@ -267,7 +272,8 @@
                    (axv:ax-map-of "binding" (or binding axv:+nil+))))
     (when (and referenced-p has-binding (axv:kw-is binding nil "legacy"))
       (axv:invalid! "Referenced finite-system obligation cannot use :binding :legacy"
-                    (axv:ax-map-of "obligation" id)))
+                    (axv:ax-map-of "reason" (axv:kw "legacy-binding-forbidden")
+                                   "obligation" id)))
     (if (or referenced-p (and has-binding (axv:kw-is binding nil "bound")))
         :bound
         :legacy)))
@@ -634,80 +640,104 @@
           (when (and rev (not (axv:ax-nil-p rev)))
             (axv:ensure! (axv:id-val-p rev) "Invalid spec revision" nil))
           (axv:ensure! (axv:ax-kw-p st) "Spec :state must be keyword" nil)))
-      ;; Validate typed obligations
+      ;; Pass 1: validate obligation kinds and all :finite-system obligations upfront
+      ;; so :architecture and Pass 2 obligations never inspect an unvalidated :system.
       (dolist (ob ob-list)
         (let* ((kind (axv:ax-map-get-kw ob "kind"))
                (ks (and (axv:ax-kw-p kind) (axv:kw-full-name kind))))
           (axv:ensure! (and ks (member ks +valid-obligation-kinds+ :test #'string=))
                        "Unsupported obligation kind"
                        (axv:ax-map-of "kind" (or kind axv:+nil+)))
-          (when (string= ks "horn-goal")
-            (axv:ensure! (axv:ax-map-get-kw ob "goal")
-                         ":horn-goal obligation requires :goal" nil))
-          (when (string= ks "trace-invariant")
-            (let ((inv-ref (axv:ax-map-get-kw ob "invariant"))
-                  (inline-expr (axv:ax-map-get-kw ob "expr")))
-              (axv:ensure! (or inline-expr
-                               (and inv-ref
-                                    (member (kw-name-str inv-ref) inv-ids :test #'string=)))
-                           ":trace-invariant obligation requires valid :invariant or :expr" nil)))
-          (when (member ks '("finite-system" "contract-review" "history-suite" "finite-refinement") :test #'string=)
+          (when (string= ks "finite-system")
             (let ((source (axv:ax-map-get-kw ob "observation-kind")))
               (axv:ensure! (canonical-source-p source)
                            "Expected a canonical keyword observation kind" nil)
-              (cond
-                ((string= ks "finite-system")
-                 (finite-obligation-shape! ob)
-                 (axsys:validate-system! (axv:ax-map-get-kw ob "system")))
-                ((string= ks "contract-review")
-                 (review-obligation-shape! ob)
-                 (let ((reviewer (axv:ax-map-get-kw ob "reviewer")))
-                   (axv:ensure! (and (axv:ax-str-p reviewer)
-                                     (axv:non-blank-str-p (axv:ax-str-val reviewer)
-                                                          axsys:+max-label-length+))
-                                "Expected nonblank reviewer name" nil)))
-                (t
-                 (if (string= ks "history-suite")
-                     (history-obligation-shape! ob)
-                     (refinement-obligation-shape! ob))
-                 (multiple-value-bind (system ref-source) (referenced-system ob harness)
-                   (declare (ignore ref-source))
-                   (if (string= ks "history-suite")
-                       (axsys:plan-histories system (axv:ax-map-get-kw ob "campaign"))
-                       (axsys:validate-refinement! system (axv:ax-map-get-kw ob "concrete"))))))
+              (finite-obligation-shape! ob)
+              (axsys:validate-system! (axv:ax-map-get-kw ob "system"))
               (let* ((name (axv:kw-full-name source))
-                     (bound-p (or (not (string= ks "finite-system"))
-                                  (bound-finite-system-p ob referenced-ids))))
+                     (bound-p (bound-finite-system-p ob referenced-ids)))
                 (when (gethash name model-sources)
                   (axv:invalid! "Duplicate observation-kind across system/receipt obligations"
                                 (axv:ax-map-of "observation-kind" source)))
                 (when bound-p (setf needs-bound-candidate t))
-                (setf (gethash name model-sources) (if bound-p :receipt :model)))))
-          (when (string= ks "relation-table")
-            (let ((rel-model (axv:ax-map-get-kw ob "relation"))
-                  (rel-rows (axv:ax-map-get-kw ob "rows")))
-              (axv:ensure! (and rel-model (axv:ax-map-p rel-model))
-                           ":relation-table obligation requires :relation model map" nil)
-              (axrel:compile-model rel-model)
-              (when (and rel-rows (not (axv:ax-nil-p rel-rows)))
-                (axv:ensure! (axv:ax-vec-p rel-rows)
-                             ":relation-table :rows must be a vector" nil))))
-          (when (string= ks "formal-proof")
-            (let ((suite (axv:ax-map-get-kw ob "suite"))
-                  (decl (axv:ax-map-get-kw ob "declaration")))
-              (axv:ensure! (or (and suite (not (axv:ax-nil-p suite)) (axv:ax-map-p suite))
-                               (and decl (not (axv:ax-nil-p decl)) (axv:ax-map-p decl)))
-                           ":formal-proof obligation requires :suite or :declaration map" nil)
-              (when (and suite (not (axv:ax-nil-p suite))
-                         decl (not (axv:ax-nil-p decl)))
-                (axv:invalid! ":formal-proof obligation accepts :suite or :declaration, not both" nil))
-              (if (and suite (not (axv:ax-nil-p suite)))
-                  (axsmt:validate-suite! suite)
-                  (axsmt:validate-declaration! decl))
-              (when (axv:ax-map-contains-kw? ob "require-z3-version")
-                (let ((rv (axv:ax-map-get-kw ob "require-z3-version")))
-                  (unless (or (axv:ax-nil-p rv) (axv:ax-str-p rv))
-                    (axv:invalid! ":require-z3-version must be a string or nil" nil))))))))
+                (setf (gethash name model-sources) (if bound-p :receipt :model)))))))
+      ;; Validate optional :architecture against validated :finite-system obligations and ob-ids
+      (let ((arch-index
+              (when (axv:ax-map-contains-kw? harness "architecture")
+                (nth-value 1 (axarch:validate-architecture!
+                              (axv:ax-map-get-kw harness "architecture")
+                              harness)))))
+        ;; Pass 2: validate all remaining typed obligations (including :fault-injection)
+        (dolist (ob ob-list)
+          (let* ((kind (axv:ax-map-get-kw ob "kind"))
+                 (ks (axv:kw-full-name kind)))
+            (when (string= ks "horn-goal")
+              (axv:ensure! (axv:ax-map-get-kw ob "goal")
+                           ":horn-goal obligation requires :goal" nil))
+            (when (string= ks "trace-invariant")
+              (let ((inv-ref (axv:ax-map-get-kw ob "invariant"))
+                    (inline-expr (axv:ax-map-get-kw ob "expr")))
+                (axv:ensure! (or inline-expr
+                                 (and inv-ref
+                                      (member (kw-name-str inv-ref) inv-ids :test #'string=)))
+                             ":trace-invariant obligation requires valid :invariant or :expr" nil)))
+            (when (member ks '("contract-review" "history-suite" "finite-refinement" "fault-injection") :test #'string=)
+              (let ((source (axv:ax-map-get-kw ob "observation-kind")))
+                (axv:ensure! (canonical-source-p source)
+                             "Expected a canonical keyword observation kind" nil)
+                (cond
+                  ((string= ks "contract-review")
+                   (review-obligation-shape! ob)
+                   (let ((reviewer (axv:ax-map-get-kw ob "reviewer")))
+                     (axv:ensure! (and (axv:ax-str-p reviewer)
+                                       (axv:non-blank-str-p (axv:ax-str-val reviewer)
+                                                            axsys:+max-label-length+))
+                                  "Expected nonblank reviewer name" nil)))
+                  (t
+                   (cond
+                     ((string= ks "history-suite") (history-obligation-shape! ob))
+                     ((string= ks "finite-refinement") (refinement-obligation-shape! ob))
+                     ((string= ks "fault-injection") (fault-injection-obligation-shape! ob)))
+                   (multiple-value-bind (system ref-source) (referenced-system ob harness)
+                     (declare (ignore ref-source))
+                     (cond
+                       ((string= ks "history-suite")
+                        (axsys:plan-histories system (axv:ax-map-get-kw ob "campaign")))
+                       ((string= ks "finite-refinement")
+                        (axsys:validate-refinement! system (axv:ax-map-get-kw ob "concrete")))
+                       ((string= ks "fault-injection")
+                        (axfault:validate-fault-campaign! system (axv:ax-map-get-kw ob "campaign") arch-index))))))
+                (let ((name (axv:kw-full-name source)))
+                  (when (gethash name model-sources)
+                    (axv:invalid! "Duplicate observation-kind across system/receipt obligations"
+                                  (axv:ax-map-of "observation-kind" source)))
+                  (setf needs-bound-candidate t
+                        (gethash name model-sources) :receipt))))
+            (when (string= ks "relation-table")
+              (let ((rel-model (axv:ax-map-get-kw ob "relation"))
+                    (rel-rows (axv:ax-map-get-kw ob "rows")))
+                (axv:ensure! (and rel-model (axv:ax-map-p rel-model))
+                             ":relation-table obligation requires :relation model map" nil)
+                (axrel:compile-model rel-model)
+                (when (and rel-rows (not (axv:ax-nil-p rel-rows)))
+                  (axv:ensure! (axv:ax-vec-p rel-rows)
+                               ":relation-table :rows must be a vector" nil))))
+            (when (string= ks "formal-proof")
+              (let ((suite (axv:ax-map-get-kw ob "suite"))
+                    (decl (axv:ax-map-get-kw ob "declaration")))
+                (axv:ensure! (or (and suite (not (axv:ax-nil-p suite)) (axv:ax-map-p suite))
+                                 (and decl (not (axv:ax-nil-p decl)) (axv:ax-map-p decl)))
+                             ":formal-proof obligation requires :suite or :declaration map" nil)
+                (when (and suite (not (axv:ax-nil-p suite))
+                           decl (not (axv:ax-nil-p decl)))
+                  (axv:invalid! ":formal-proof obligation accepts :suite or :declaration, not both" nil))
+                (if (and suite (not (axv:ax-nil-p suite)))
+                    (axsmt:validate-suite! suite)
+                    (axsmt:validate-declaration! decl))
+                (when (axv:ax-map-contains-kw? ob "require-z3-version")
+                  (let ((rv (axv:ax-map-get-kw ob "require-z3-version")))
+                    (unless (or (axv:ax-nil-p rv) (axv:ax-str-p rv))
+                      (axv:invalid! ":require-z3-version must be a string or nil" nil)))))))))
       ;; Validate :candidate digests once whenever any bound receipt obligation is present
       (when (and needs-bound-candidate (axv:ax-map-p cand))
         (let ((subject (axv:ax-map-get-kw cand "source-digest"))
@@ -1013,7 +1043,7 @@
     ((axv:ax-str-p v) (axv:ax-str-val v))
     (t (axv:invalid! "z3-version must be a string or nil" nil))))
 
-(defun evaluate-system-obligation (ob rows-by-kind incomplete-obs harness)
+(defun evaluate-system-obligation (ob rows-by-kind incomplete-obs harness &optional arch-index)
   ;; Only recorded candidate data can discharge this obligation. Evidence
   ;; assertions and the architecture view never supply behavior.
   (let* ((source (axv:kw-full-name (axv:ax-map-get-kw ob "observation-kind")))
@@ -1033,6 +1063,10 @@
                          (axsys:check-refinement (referenced-system ob harness)
                                                  (axv:ax-map-get-kw ob "concrete")
                                                  contract subject rows))
+                        ((axv:kw-is kind nil "fault-injection")
+                         (axfault:check-fault-injection (referenced-system ob harness)
+                                                        (axv:ax-map-get-kw ob "campaign")
+                                                        contract subject rows arch-index))
                         (t (axsys:check-histories (referenced-system ob harness)
                                                   (axv:ax-map-get-kw ob "campaign")
                                                   contract subject rows))))
@@ -1296,11 +1330,13 @@
        (values (axv:kw "finite-refinement") axv:+false+))
       ((string= ks "contract-review")
        (values (axv:kw "governance-attestation") axv:+false+))
+      ((string= ks "fault-injection")
+       (values (axv:kw "bounded-observation") axv:+true+))
       (t
        (values (axv:kw "bounded-observation") axv:+true+)))))
 
 (defun eval-single-obligation (ob kb inv-by-id evidence-by-ob rows-by-kind harness
-                               &key incomplete-obs solve-fn z3-version blob-digests)
+                               &key incomplete-obs solve-fn z3-version blob-digests arch-index)
   (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
          (ob-kind (axv:ax-map-get-kw ob "kind"))
          (ks (axv:kw-full-name ob-kind))
@@ -1339,8 +1375,8 @@
                                              (axv:kw "missing-domain-observations")
                                              (axv:kw "invariant-violated")))
                  "obligation/proof" (axv:ax-map-get-kw res "invariant/proof"))))
-             ((member ks '("finite-system" "contract-review" "history-suite" "finite-refinement") :test #'string=)
-              (evaluate-system-obligation ob rows-by-kind incomplete-obs harness))
+             ((member ks '("finite-system" "contract-review" "history-suite" "finite-refinement" "fault-injection") :test #'string=)
+              (evaluate-system-obligation ob rows-by-kind incomplete-obs harness arch-index))
              ((string= ks "relation-table")
               (evaluate-relation-obligation ob rows-by-kind))
              ((string= ks "formal-proof")
@@ -1407,6 +1443,10 @@
 
 (defun run-harness-analysis (raw-harness &key solve-fn z3-version blob-digests)
   (let* ((harness (validate-harness! raw-harness))
+         (arch-index (when (axv:ax-map-contains-kw? harness "architecture")
+                       (nth-value 1 (axarch:validate-architecture!
+                                     (axv:ax-map-get-kw harness "architecture")
+                                     harness))))
          (req-obs (mapcar #'kw-name-str (coll-items (axv:ax-map-get-kw harness "required-observations"))))
          (rules (coll-items (axv:ax-map-get-kw harness "rules")))
          (invs (coll-items (axv:ax-map-get-kw harness "invariants")))
@@ -1436,7 +1476,8 @@
                                                  :incomplete-obs incomplete-obs
                                                  :solve-fn solve-fn
                                                  :z3-version z3-version
-                                                 :blob-digests blob-digests))
+                                                 :blob-digests blob-digests
+                                                 :arch-index arch-index))
                        obs))
              (ob-by-id (make-hash-table :test #'equal)))
         (dolist (r ob-results)
@@ -1556,6 +1597,8 @@
                    "limitations" +report-limitations+)))
       (when (axv:ax-map-contains-kw? harness "exclusions")
         (setf basis (axv:ax-map-assoc-kw basis "exclusions" (axv:ax-map-get-kw harness "exclusions"))))
+      (when (axv:ax-map-contains-kw? harness "architecture")
+        (setf basis (axv:ax-map-assoc-kw basis "architecture" (axv:ax-map-get-kw harness "architecture"))))
       (when (and blob-digests (axv:ax-map-p blob-digests) (plusp (axv:ax-count blob-digests)))
         (setf basis (axv:ax-map-assoc-kw basis "blob-digests" blob-digests)))
       (when z3-version
@@ -2011,7 +2054,8 @@
 
 (defun cli-commands-catalog ()
   '(("validate" "axiom validate --input PATH" "Validate v1 scenario or v2 meta-harness.")
-    ("evaluate" "axiom evaluate --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json|markdown]" "Evaluate a v1 scenario or v2 meta-harness. Markdown reviews require a v2 harness.")
+    ("evaluate" "axiom evaluate --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json|markdown|html]" "Evaluate a v1 scenario or v2 meta-harness. Markdown and HTML reviews require a v2 harness.")
+    ("review" "axiom review --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json|markdown|html]" "Emit a read-only visual failure review projection with shortest witnessed replays and C4 component ownership.")
     ("status" "axiom status --input PATH [--blob name=path ...]" "Summarize current decision status.")
     ("next" "axiom next --input PATH [--blob name=path ...]" "List eligible and waiting tasks from the task DAG.")
     ("explain" "axiom explain --input PATH [--blob name=path ...] [--decision DECISION_ID]" "Explain a decision and verify its decision/id digest.")
@@ -2066,6 +2110,10 @@
              "max-inv-expr-nodes" (axv:make-ax-int axsys:+max-inv-expr-nodes+)
              "max-exclusions" (axv:make-ax-int axsys:+max-exclusions+)
              "max-exclusion-reason-length" (axv:make-ax-int axsys:+max-exclusion-reason-length+)
+             "max-components" (axv:make-ax-int axarch:+max-components+)
+             "max-fault-scenarios" (axv:make-ax-int axfault:+max-fault-scenarios+)
+             "max-fault-steps-per-scenario" (axv:make-ax-int axfault:+max-fault-steps-per-scenario+)
+             "max-fault-campaign-steps" (axv:make-ax-int axfault:+max-fault-campaign-steps+)
              "max-relation-cases" (axv:make-ax-int axrel:+max-cases+)
              "max-smt-ast-nodes" (axv:make-ax-int axsmt:+max-ast-nodes+)
              "max-smt-bigint-digits" (axv:make-ax-int axsmt:+max-bigint-digits+)
@@ -2081,6 +2129,7 @@
    "obligation-kinds" (catalog-entries->ax-vec (obligation-kinds-catalog) "kind" "doc")
    "evidence-classes" (catalog-entries->ax-vec (evidence-classes-catalog) "class" "doc")
    "exclusion-categories" (axv:seq->ax-vec (mapcar #'axv:kw axsys:+exclusion-categories+))
+   "fault-kinds" (axv:seq->ax-vec (mapcar #'axv:kw axfault:+fault-kinds+))
    "truth-values" (catalog-entries->ax-vec (truth-values-catalog) "truth" "doc")
    "scaffold-templates" (catalog-entries->ax-vec (scaffold-templates-catalog) "template" "doc")
    "cli-commands" (catalog-entries->ax-vec (cli-commands-catalog) "name" "doc" "signature")

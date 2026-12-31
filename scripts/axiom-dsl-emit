@@ -54,6 +54,8 @@ LOAD_MODULES='
                            "src/system.lisp"
                            "src/histories.lisp"
                            "src/refinement.lisp"
+                           "src/architecture.lisp"
+                           "src/faults.lisp"
                            "src/harness.lisp"
                            "src/dsl.lisp"))
           (load (merge-pathnames rel root-dir) :verbose nil :print nil)))

@@ -17,7 +17,9 @@
                   "spec-0012-integration-test.lisp"
                   "spec-0019-dsl-test.lisp"
                   "spec-0020-completeness-test.lisp"
-                  "spec-0020-dsl-review-test.lisp"))
+                  "spec-0020-dsl-review-test.lisp"
+                  "spec-0021-arch-faults-test.lisp"
+                  "spec-0021-dsl-review-test.lisp"))
     (load (merge-pathnames file this-dir) :verbose nil :print nil)))
 
 (axiom.test:run-all-tests)

@@ -661,6 +661,12 @@
          (exclusions (when has-exclusions
                        (%coerce-strict-seq->ax-vec (axv:ax-map-get-kw opts "exclusions")
                                                    "defharness :exclusions")))
+         (has-architecture (axv:ax-map-contains-kw? opts "architecture"))
+         (architecture (when has-architecture
+                         (let ((a (axv:ax-map-get-kw opts "architecture")))
+                           (unless (axv:ax-map-p a)
+                             (axv:invalid! "defharness :architecture must be a map" nil))
+                           a)))
          (specs (%coerce-to-ax-vec (axv:ax-map-get-kw opts "specs" (axv:ax-vec-of))))
          (tasks (%coerce-to-ax-vec (axv:ax-map-get-kw opts "tasks" (axv:ax-vec-of))))
          (obligations (%coerce-to-ax-vec (axv:ax-map-get-kw opts "obligations" (axv:ax-vec-of))))
@@ -684,6 +690,8 @@
                     "required-observations" req-obs))))
     (when has-exclusions
       (setf harness (axv:ax-map-assoc-kw harness "exclusions" exclusions)))
+    (when has-architecture
+      (setf harness (axv:ax-map-assoc-kw harness "architecture" architecture)))
     (if *blobs-supplied-p*
         (axh:resolve-blob-bindings! harness *inputs*)
         harness)))
@@ -1183,6 +1191,328 @@
                       :observation-kind :system/concrete)))
 
 ;;; ------------------------------------------------------------------
+;;; Spec 0021 Declarative C4 Architecture & Failure Injection Verbs
+
+(defun %coerce-outcome->ax-vec (v context)
+  (cond
+    ((axv:ax-vec-p v) v)
+    ((axv:ax-list-p v) (axv:seq->ax-vec (axv:ax-list-items v)))
+    ((simple-vector-p v)
+     (axv:seq->ax-vec (loop for item across v collect (->ax item))))
+    ((and (consp v) (%proper-list-p v))
+     (if (and (= (length v) 3)
+              (or (consp (third v)) (axv:ax-list-p (third v))))
+         (axv:ax-vec-of (->ax (first v))
+                        (->ax (second v))
+                        (%coerce-strict-seq->ax-vec (third v) (format nil "~A effects" context)))
+         (axv:seq->ax-vec (mapcar #'->ax v))))
+    (t (axv:invalid! (format nil "~A expects an outcome vector or non-empty proper list" context) nil))))
+
+(defun %coerce-recovery->ax-vec (v context)
+  (cond
+    ((axv:ax-vec-p v) v)
+    ((axv:ax-list-p v) (axv:seq->ax-vec (axv:ax-list-items v)))
+    ((simple-vector-p v)
+     (axv:seq->ax-vec (loop for item across v collect (%coerce-outcome->ax-vec item context))))
+    ((and (consp v) (%proper-list-p v))
+     (axv:seq->ax-vec (mapcar (lambda (item) (%coerce-outcome->ax-vec item context)) v)))
+    (t (axv:invalid! (format nil "~A expects a vector or non-empty proper list of outcomes" context) nil))))
+
+(defun %parse-closed-kv-args (args allowed context &key seq-keys custom-coercers)
+  "Parse either a single ax-map or even key/value args against closed ALLOWED keyword names.
+   Coerces SEQ-KEYS via %coerce-strict-seq->ax-vec and CUSTOM-COERCERS via (name . fn) before ->ax."
+  (flet ((check-key! (k)
+           (unless (and (axv:ax-kw-p k)
+                        (null (axv:ax-kw-ns k))
+                        (member (axv:ax-kw-name k) allowed :test #'string=))
+             (axv:invalid! (format nil "Unknown option in ~A" context)
+                           (axv:ax-map-of "option" k)))
+           (axv:ax-kw-name k))
+         (coerce-val (kname raw)
+           (let ((custom (cdr (assoc kname custom-coercers :test #'string=))))
+             (cond
+               (custom (funcall custom raw (format nil "~A :~A" context kname)))
+               ((member kname seq-keys :test #'string=)
+                (%coerce-strict-seq->ax-vec raw (format nil "~A :~A" context kname)))
+               (t (->ax raw))))))
+    (cond
+      ((null args) (axv:pairs->ax-map nil))
+      ((and (= (length args) 1) (axv:ax-map-p (first args)))
+       (let ((pairs nil))
+         (loop for (k . v) across (axv:ax-map-entries (first args))
+               for kname = (check-key! k)
+               do (push (cons k (coerce-val kname v)) pairs))
+         (axv:pairs->ax-map (nreverse pairs) :reject-duplicates t)))
+      (t
+       (unless (evenp (length args))
+         (axv:invalid! (format nil "~A expects a map or even number of key/value options" context) nil))
+       (let ((pairs nil))
+         (loop for (raw-k raw-v) on args by #'cddr
+               for k = (->ax raw-k)
+               for kname = (check-key! k)
+               do (push (cons k (coerce-val kname raw-v)) pairs))
+         (axv:pairs->ax-map (nreverse pairs) :reject-duplicates t))))))
+
+(defun defcomponent (id &rest args)
+  (when (ax-nil? id)
+    (axv:invalid! "defcomponent requires a non-nil component id" nil))
+  (let ((opts (%parse-closed-kv-args
+               args
+               '("name" "purpose" "caller" "relationship" "inputs" "obligations" "code")
+               "defcomponent"
+               :seq-keys '("inputs" "obligations"))))
+    (unless (axv:ax-map-contains-kw? opts "inputs")
+      (axv:invalid! "defcomponent requires :inputs" nil))
+    (when (axv:ax-map-contains-kw? opts "code")
+      (unless (axv:ax-map-p (axv:ax-map-get-kw opts "code"))
+        (axv:invalid! "defcomponent :code must be a map" nil)))
+    (axv:ax-map-assoc-kw opts "id" (->ax id))))
+
+(defun defarchitecture (&rest args)
+  (let ((opts (%parse-closed-kv-args
+               args
+               '("system" "container" "components" "model")
+               "defarchitecture"
+               :seq-keys '("components"))))
+    (unless (and (axv:ax-map-contains-kw? opts "system")
+                 (axv:ax-map-p (axv:ax-map-get-kw opts "system")))
+      (axv:invalid! "defarchitecture requires :system map" nil))
+    (unless (and (axv:ax-map-contains-kw? opts "container")
+                 (axv:ax-map-p (axv:ax-map-get-kw opts "container")))
+      (axv:invalid! "defarchitecture requires :container map" nil))
+    (unless (axv:ax-map-contains-kw? opts "components")
+      (axv:invalid! "defarchitecture requires :components" nil))
+    (when (and (axv:ax-map-contains-kw? opts "model")
+               (ax-nil? (axv:ax-map-get-kw opts "model")))
+      (axv:invalid! "defarchitecture :model cannot be nil when supplied" nil))
+    opts))
+
+(defun deffault-scenario (id &rest args)
+  (when (ax-nil? id)
+    (axv:invalid! "deffault-scenario requires a non-nil scenario id" nil))
+  (let ((opts (%parse-closed-kv-args
+               args
+               '("fault-kind" "mode" "inputs" "inject-at" "component"
+                 "expect-fault" "expect-recovery" "description")
+               "deffault-scenario"
+               :seq-keys '("inputs")
+               :custom-coercers (list (cons "expect-fault" #'%coerce-outcome->ax-vec)
+                                      (cons "expect-recovery" #'%coerce-recovery->ax-vec)))))
+    (unless (axv:ax-map-contains-kw? opts "inputs")
+      (axv:invalid! "deffault-scenario requires :inputs" nil))
+    (when (and (axv:ax-map-contains-kw? opts "component")
+               (ax-nil? (axv:ax-map-get-kw opts "component")))
+      (axv:invalid! "deffault-scenario :component cannot be nil when supplied" nil))
+    (when (and (axv:ax-map-contains-kw? opts "description")
+               (ax-nil? (axv:ax-map-get-kw opts "description")))
+      (axv:invalid! "deffault-scenario :description cannot be nil when supplied" nil))
+    (axv:ax-map-assoc-kw opts "id" (->ax id))))
+
+(defun deffault-campaign (&rest args)
+  (let ((opts (%parse-closed-kv-args
+               args
+               '("scenarios" "require-component-coverage?" "required-fault-kinds")
+               "deffault-campaign"
+               :seq-keys '("scenarios" "required-fault-kinds"))))
+    (unless (axv:ax-map-contains-kw? opts "scenarios")
+      (axv:invalid! "deffault-campaign requires :scenarios" nil))
+    (when (axv:ax-map-contains-kw? opts "require-component-coverage?")
+      (let ((flag (axv:ax-map-get-kw opts "require-component-coverage?")))
+        (unless (axv:ax-bool-p flag)
+          (axv:invalid! "deffault-campaign :require-component-coverage? must be Boolean"
+                        (axv:ax-map-of "reason" (axv:kw "invalid-component-coverage-flag")
+                                       "require-component-coverage?" flag)))))
+    opts))
+
+(defun fault-injection-gate (project-id system fault-campaign
+                             &key (architecture nil arch-p) (inputs :from-blobs inputs-p))
+  (when (and arch-p (ax-nil? architecture))
+    (axv:invalid! "fault-injection-gate :architecture cannot be nil when supplied" nil))
+  (when (and inputs-p (ax-nil? inputs))
+    (axv:invalid! "fault-injection-gate :inputs cannot be nil when supplied" nil))
+  (when (and arch-p (not (axv:ax-map-p (->ax architecture))))
+    (axv:invalid! "fault-injection-gate :architecture must be a map" nil))
+  (let* ((specs (vec (defspec "system" "r1" :accepted)))
+         (tasks (vec (deftask "check-system" :spec "system"
+                       :scope (set-of "src/")
+                       :obligations (set-of "behavior" "faults"))))
+         (obligations (vec (defobligation "behavior" :finite-system
+                             :binding :bound :system system :observation-kind :system/model)
+                           (defobligation "faults" :fault-injection
+                             :model "behavior"
+                             :campaign fault-campaign
+                             :observation-kind :system/faults)))
+         (arch-kv (when arch-p (list :architecture architecture))))
+    (if (eq inputs :from-blobs)
+        (apply #'defharness project-id
+               (append
+                (list :specs specs
+                      :tasks tasks
+                      :obligations obligations
+                      :candidate +ax-nil+
+                      :events (vec)
+                      :blob-bindings (vec (dict :blob "subject" :mode :subject-json)
+                                          (dict :blob "model"
+                                                :mode :json-row
+                                                :event-id "model"
+                                                :observation-kind :system/model)
+                                          (dict :blob "faults"
+                                                :mode :json-row
+                                                :event-id "faults"
+                                                :observation-kind :system/faults)))
+                arch-kv))
+        (let* ((checked (validate-blob-inputs "fault-injection-gate" inputs))
+               (subject (blob-get checked "subject"))
+               (events
+                 (loop for nm in '("model" "faults")
+                       for b = (blob-get checked nm)
+                       when b
+                         collect (dict :id nm
+                                       :type :observation-recorded
+                                       :payload (dict :kind (kw "system" nm)
+                                                      :rows (vec (json-parse (blob-text b)))))))
+               (*blobs-supplied-p* nil))
+          (apply #'defharness project-id
+                 (append
+                  (list :specs specs
+                        :tasks tasks
+                        :obligations obligations
+                        :candidate (if subject
+                                       (dict :contract-digest :auto
+                                             :source-digest (json-parse (blob-text subject)))
+                                       +ax-nil+)
+                        :events (axv:seq->ax-vec events))
+                  arch-kv))))))
+
+(defun visual-fault-gate (project-id system architecture fault-campaign
+                          &key (reviewer nil rev-p)
+                               (history-campaign nil hist-p)
+                               (concrete nil conc-p)
+                               (formal-suite nil suite-p)
+                               (exclusions nil excl-p)
+                               (inputs :from-blobs inputs-p))
+  (when (ax-nil? architecture)
+    (axv:invalid! "visual-fault-gate requires a non-nil architecture map" nil))
+  (when (and rev-p (ax-nil? reviewer))
+    (axv:invalid! "visual-fault-gate :reviewer cannot be nil when supplied" nil))
+  (when (and hist-p (ax-nil? history-campaign))
+    (axv:invalid! "visual-fault-gate :history-campaign cannot be nil when supplied" nil))
+  (when (and conc-p (ax-nil? concrete))
+    (axv:invalid! "visual-fault-gate :concrete cannot be nil when supplied" nil))
+  (when (and suite-p (ax-nil? formal-suite))
+    (axv:invalid! "visual-fault-gate :formal-suite cannot be nil when supplied" nil))
+  (when (and excl-p (ax-nil? exclusions))
+    (axv:invalid! "visual-fault-gate :exclusions cannot be nil when supplied" nil))
+  (when (and inputs-p (ax-nil? inputs))
+    (axv:invalid! "visual-fault-gate :inputs cannot be nil when supplied" nil))
+  (when (and conc-p (not (and rev-p hist-p)))
+    (axv:invalid! "visual-fault-gate :concrete requires both :reviewer and :history-campaign"
+                  (axv:ax-map-of "reason" (axv:kw "refinement-requires-review-and-histories"))))
+  (let ((hcamp nil)
+        (excl-vec nil)
+        (obligations nil)
+        (receipt-names nil))
+    (when hist-p
+      (setf hcamp (->ax history-campaign))
+      (unless (axv:ax-map-p hcamp)
+        (axv:invalid! "visual-fault-gate :history-campaign must be a map" nil))
+      (when (axv:ax-map-contains-kw? hcamp "reviewer")
+        (axv:invalid! "visual-fault-gate :history-campaign must not include :reviewer"
+                      (axv:ax-map-of "reason" (axv:kw "unexpected-history-campaign-reviewer")))))
+    (when excl-p
+      (setf excl-vec (%coerce-strict-seq->ax-vec exclusions "visual-fault-gate :exclusions")))
+    (when rev-p
+      (push (defobligation "review" :contract-review
+              :reviewer reviewer :observation-kind :system/review)
+            obligations)
+      (push "review" receipt-names))
+    (push (defobligation "behavior" :finite-system
+            :binding :bound :system system :observation-kind :system/model)
+          obligations)
+    (push "model" receipt-names)
+    (push (defobligation "faults" :fault-injection
+            :model "behavior"
+            :campaign fault-campaign
+            :observation-kind :system/faults)
+          obligations)
+    (push "faults" receipt-names)
+    (when hist-p
+      (push (defobligation "histories" :history-suite
+              :model "behavior"
+              :campaign hcamp
+              :observation-kind :system/runs)
+            obligations)
+      (push "runs" receipt-names))
+    (when conc-p
+      (push (defobligation "refinement" :finite-refinement
+              :model "behavior"
+              :concrete concrete
+              :observation-kind :system/concrete)
+            obligations)
+      (push "concrete" receipt-names))
+    (when suite-p
+      ;; Formal proofs run via --z3 or :evidence-recorded; never add a :json-row blob binding.
+      (push (defobligation "proofs" :formal-proof :suite formal-suite)
+            obligations))
+    (setf obligations (nreverse obligations)
+          receipt-names (nreverse receipt-names))
+    (let* ((ob-ids (axv:seq->ax-set (mapcar (lambda (ob) (axv:ax-map-get-kw ob "id")) obligations)))
+           (specs (if rev-p
+                      (vec (defspec "system" "r1" :review-required))
+                      (vec (defspec "system" "r1" :accepted))))
+           (tasks (if rev-p
+                      (vec (deftask "review-design" :spec "system" :obligations (set-of "review"))
+                           (deftask "check-system" :spec "system"
+                             :scope (set-of "src/")
+                             :depends-on (set-of "review-design")
+                             :obligations ob-ids))
+                      (vec (deftask "check-system" :spec "system"
+                             :scope (set-of "src/")
+                             :obligations ob-ids))))
+           (obs-vec (axv:seq->ax-vec obligations))
+           (extra-kvs (append (list :architecture architecture)
+                              (when excl-p (list :exclusions excl-vec)))))
+      (if (eq inputs :from-blobs)
+          (let ((bindings
+                  (cons (dict :blob "subject" :mode :subject-json)
+                        (loop for nm in receipt-names
+                              collect (dict :blob nm
+                                            :mode :json-row
+                                            :event-id nm
+                                            :observation-kind (kw "system" nm))))))
+            (apply #'defharness project-id
+                   (append
+                    (list :specs specs
+                          :tasks tasks
+                          :obligations obs-vec
+                          :candidate +ax-nil+
+                          :events (vec)
+                          :blob-bindings (axv:seq->ax-vec bindings))
+                    extra-kvs)))
+          (let* ((checked (validate-blob-inputs "visual-fault-gate" inputs))
+                 (subject (blob-get checked "subject"))
+                 (events
+                   (loop for nm in receipt-names
+                         for b = (blob-get checked nm)
+                         when b
+                           collect (dict :id nm
+                                         :type :observation-recorded
+                                         :payload (dict :kind (kw "system" nm)
+                                                        :rows (vec (json-parse (blob-text b)))))))
+                 (*blobs-supplied-p* nil))
+            (apply #'defharness project-id
+                   (append
+                    (list :specs specs
+                          :tasks tasks
+                          :obligations obs-vec
+                          :candidate (if subject
+                                         (dict :contract-digest :auto
+                                               :source-digest (json-parse (blob-text subject)))
+                                         +ax-nil+)
+                          :events (axv:seq->ax-vec events))
+                    extra-kvs)))))))
+
+;;; ------------------------------------------------------------------
 ;;; Pure canonical emission and reviewer inspection
 
 (defun emit-edn (value)
@@ -1204,11 +1534,12 @@
     (let* ((resolved (axh:validate-harness!
                       (axh:bind-auto-digests
                        (axh:resolve-blob-bindings! h (axv:pairs->ax-map nil)))))
-           (base-keys '("schema/version" "project/id" "specs" "tasks" "obligations"
-                        "rules" "invariants" "gates" "required-observations"))
-           (keys (if (axv:ax-map-contains-kw? resolved "exclusions")
-                     (append base-keys '("exclusions"))
-                     base-keys)))
+           (keys '("schema/version" "project/id" "specs" "tasks" "obligations"
+                   "rules" "invariants" "gates" "required-observations")))
+      (when (axv:ax-map-contains-kw? resolved "exclusions")
+        (setf keys (append keys '("exclusions"))))
+      (when (axv:ax-map-contains-kw? resolved "architecture")
+        (setf keys (append keys '("architecture"))))
       (axc:digest (axv:ax-map-select-keys resolved keys)))))
 
 (defun %md-code (text)
@@ -1264,6 +1595,86 @@
                 scope-cell
                 (%md-code (%md-label (axv:ax-map-get-kw ex "reason"))))))))
 
+(defun %write-architecture-inspection (out arch)
+  (when (axv:ax-map-p arch)
+    (let ((sys (axv:ax-map-get-kw arch "system"))
+          (cont (axv:ax-map-get-kw arch "container"))
+          (comps (ax-items (axv:ax-map-get-kw arch "components"))))
+      (format out "~%## Declared Architecture~%~%")
+      (format out "- **System:** ~A — ~A~%"
+              (%md-code (%md-label (axv:ax-map-get-kw sys "name")))
+              (%md-code (%md-label (axv:ax-map-get-kw sys "purpose"))))
+      (format out "- **Container:** ~A (~A) — ~A~%"
+              (%md-code (%md-label (axv:ax-map-get-kw cont "name")))
+              (%md-code (%md-label (axv:ax-map-get-kw cont "technology")))
+              (%md-code (%md-label (axv:ax-map-get-kw cont "purpose"))))
+      (when (axv:ax-map-contains-kw? arch "model")
+        (format out "- **Model:** ~A~%"
+                (%md-code (%md-label (axv:ax-map-get-kw arch "model")))))
+      (when comps
+        (format out "~%| ID | Name | Caller | Inputs | Code Pointer | Obligations |~%| --- | --- | --- | --- | --- | --- |~%")
+        (dolist (comp comps)
+          (let* ((code-map (when (axv:ax-map-contains-kw? comp "code")
+                             (axv:ax-map-get-kw comp "code")))
+                 (code-cell (if (axv:ax-map-p code-map)
+                                (let ((file (%md-label (axv:ax-map-get-kw code-map "file")))
+                                      (sym (%md-label (axv:ax-map-get-kw code-map "symbol")))
+                                      (lines (when (axv:ax-map-contains-kw? code-map "lines")
+                                               (%md-label (axv:ax-map-get-kw code-map "lines")))))
+                                  (if lines
+                                      (%md-code (format nil "~A:~A (~A)" file lines sym))
+                                      (%md-code (format nil "~A (~A)" file sym))))
+                                "—"))
+                 (obs-cell (if (axv:ax-map-contains-kw? comp "obligations")
+                               (%md-code (%md-join-labels (axv:ax-map-get-kw comp "obligations")))
+                               "—")))
+            (format out "| ~A | ~A | ~A | ~A | ~A | ~A |~%"
+                    (%md-code (%md-label (axv:ax-map-get-kw comp "id")))
+                    (%md-code (%md-label (axv:ax-map-get-kw comp "name")))
+                    (%md-code (%md-label (axv:ax-map-get-kw comp "caller")))
+                    (%md-code (%md-join-labels (axv:ax-map-get-kw comp "inputs")))
+                    code-cell
+                    obs-cell)))))))
+
+(defun %write-fault-campaigns-inspection (out obligations)
+  (let ((fault-obs (remove-if-not
+                    (lambda (ob)
+                      (and (axv:ax-map-p ob)
+                           (axv:kw-is (axv:ax-map-get-kw ob "kind") nil "fault-injection")))
+                    obligations)))
+    (when fault-obs
+      (format out "~%## Fault Injection Campaigns~%")
+      (dolist (ob fault-obs)
+        (let* ((camp (axv:ax-map-get-kw ob "campaign"))
+               (scenarios (when (axv:ax-map-p camp)
+                            (ax-items (axv:ax-map-get-kw camp "scenarios"))))
+               (req-cov (and (axv:ax-map-p camp)
+                             (axv:ax-map-contains-kw? camp "require-component-coverage?")
+                             (axv:ax-equal (axv:ax-map-get-kw camp "require-component-coverage?") axv:+true+)))
+               (req-fks (when (and (axv:ax-map-p camp)
+                                   (axv:ax-map-contains-kw? camp "required-fault-kinds"))
+                          (axv:ax-map-get-kw camp "required-fault-kinds"))))
+          (format out "~%### ~A (model ~A)~%~%"
+                  (%md-code (%md-label (axv:ax-map-get-kw ob "id")))
+                  (%md-code (%md-label (axv:ax-map-get-kw ob "model"))))
+          (format out "- **Require component coverage:** ~A~%"
+                  (%md-code (if req-cov "true" "false")))
+          (when req-fks
+            (format out "- **Required fault kinds:** ~A~%"
+                    (%md-code (%md-join-labels req-fks))))
+          (when scenarios
+            (format out "~%| Scenario | Fault Kind | Mode | Inject At | Inputs | Component |~%| --- | --- | --- | --- | --- | --- |~%")
+            (dolist (sc scenarios)
+              (format out "| ~A | ~A | ~A | ~A | ~A | ~A |~%"
+                      (%md-code (%md-label (axv:ax-map-get-kw sc "id")))
+                      (%md-code (%md-label (axv:ax-map-get-kw sc "fault-kind")))
+                      (%md-code (%md-label (axv:ax-map-get-kw sc "mode")))
+                      (%md-code (%md-label (axv:ax-map-get-kw sc "inject-at")))
+                      (%md-code (%md-join-labels (axv:ax-map-get-kw sc "inputs")))
+                      (if (axv:ax-map-contains-kw? sc "component")
+                          (%md-code (%md-label (axv:ax-map-get-kw sc "component")))
+                          "—")))))))))
+
 (defun %detect-and-validate-non-v2 (val)
   (unless (axv:ax-map-p val)
     (return-from %detect-and-validate-non-v2 "canonical-data"))
@@ -1304,6 +1715,8 @@
                  (obligations (ax-items (axv:ax-map-get-kw v "obligations" (axv:ax-vec-of))))
                  (bindings (when (axv:ax-map-contains-kw? v "blob-bindings")
                              (ax-items (axv:ax-map-get-kw v "blob-bindings"))))
+                 (arch (when (axv:ax-map-contains-kw? v "architecture")
+                         (axv:ax-map-get-kw v "architecture")))
                  (exclusions (when (axv:ax-map-contains-kw? v "exclusions")
                                (ax-items (axv:ax-map-get-kw v "exclusions")))))
             (with-output-to-string (out)
@@ -1349,6 +1762,8 @@
                           (%md-code (%md-label (axv:ax-map-get-kw ob "id")))
                           (%md-code (%md-label (axv:ax-map-get-kw ob "kind")))
                           (%md-code (%md-label (axv:ax-map-get-kw ob "observation-kind"))))))
+              (%write-architecture-inspection out arch)
+              (%write-fault-campaigns-inspection out obligations)
               (%write-exclusions-table out exclusions)
               (format out "~%## Common Lisp Source~%~%")
               (%write-fenced-block out "lisp" src-str)

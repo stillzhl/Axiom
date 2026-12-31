@@ -21,6 +21,8 @@
                  "system.lisp"
                  "histories.lisp"
                  "refinement.lisp"
+                 "architecture.lisp"
+                 "faults.lisp"
                  "harness.lisp"
                  "review.lisp"
                  "dsl.lisp"
