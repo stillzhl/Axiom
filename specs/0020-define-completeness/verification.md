@@ -1,6 +1,6 @@
 # 0020 — Verification Record
 
-Status: **T1–T4 implemented on `feat/spec-0020-define-completeness`, locally verified via `AXIOM_REQUIRE_Z3=1 ./scripts/check` with pinned Z3 `4.8.12`, and independently audited (`PASS_WITH_MINOR_NOTES`, `0 P0`, `0 P1`) by `impl-verifier-0020` (`gemini-4-carbon-high`, `:carbon`, `#49`); ready for remote CI & human review/merge.**
+Status: **Merged to `main` (`5394b7a`, PR #65; local `AXIOM_REQUIRE_Z3=1 ./scripts/check` + 4/4 Ubuntu/macOS CI checks passed; human approval recorded on PR #65; independent audit `PASS_WITH_MINOR_NOTES`, `0 P0`, `0 P1` by `impl-verifier-0020` `gemini-4-carbon-high` `:carbon`).**
 
 ## T1 Pre-Implementation Modeling & Documentation (2026-12-31)
 
@@ -71,4 +71,4 @@ Status: **T1–T4 implemented on `feat/spec-0020-define-completeness`, locally v
 - **Auditor:** `impl-verifier-0020` pinned to **`gemini-4-carbon-high`** (distinct model family `:carbon`, strictly read-only, board post `#49`).
 - **Verdict:** **`PASS_WITH_MINOR_NOTES`** (`0` `P0`, `0` `P1`, `1` non-blocking `P2` note confirming `%kv-pairs->map` rejects raw CL `cons` lists fail-closed before `%coerce-strict-seq->ax-vec` per Spec 0019 `design.md:69`, while `#(...)`, `(vec ...)`, and `(lst ...)` work everywhere).
 - **Independent checks verified:** full completeness-mode `:rejections`/`:strict?`/`:no-rejections` matrix, ordered unique 5-tuple `:effects` + stale 4-tuple `:stale-contract` + `histories.lisp`/`refinement.lisp` 5-tuple projection, all 5 static requirement contradiction checks, closed domain-sorted invariant bounds (depth `32`/`33`, nodes `256`/`257`, `128`/`129` invariants/exclusions, `32`/`33` assumptions, `512`/`513` text caps) & candidate statuses, live Z3 `4.8.12` premise witnesses + empty-sorts `(no variables)` + offline `verify-proof-evidence` + `spec-0012-smt-test.lisp:75` parity, conditional `:exclusions` digest pinning, all 13 obligation evidence classes + Markdown section separation & escaping, `7` pure `:use #:cl` core modules, `AXIOM_REQUIRE_Z3=1 ./scripts/check` (`exit 0`), and simulated macOS Z3-free `PATH` (`exit 0` without `AXIOM_REQUIRE_Z3`, `exit 1` with `AXIOM_REQUIRE_Z3=1`).
-- **Remote CI / Human Merge Gate:** Pushed for GitHub Actions Ubuntu + macOS CI and human review/merge.
+- **Remote CI / Human Merge Gate:** Merged to `main` at `5394b7a` via PR #65 (2026-12-31) after `4/4` GitHub Actions Ubuntu + macOS CI checks passed and human approval was recorded on PR #65.
