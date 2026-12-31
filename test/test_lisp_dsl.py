@@ -31,13 +31,33 @@ def find_z3():
     return candidate, ver
 
 
-def run_cmd(args, *, cwd=ROOT, timeout=60):
+def require_z3_enabled():
+    return os.environ.get("AXIOM_REQUIRE_Z3") == "1"
+
+
+def make_z3_free_env(tmp_dir):
+    bin_dir = Path(tmp_dir) / "z3-free-bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for tool in ("bash", "sh", "env", "find", "mkdir", "rm", "mv", "chmod", "dirname", "basename", "sleep", "rmdir"):
+        p = shutil.which(tool)
+        if p:
+            dst = bin_dir / tool
+            if not dst.exists():
+                os.symlink(p, dst)
+    env = os.environ.copy()
+    env["PATH"] = str(bin_dir)
+    env.pop("AXIOM_Z3_BIN", None)
+    return env
+
+
+def run_cmd(args, *, cwd=ROOT, timeout=60, env=None):
     return subprocess.run(
         [str(a) for a in args],
         cwd=str(cwd),
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
 
 
@@ -50,11 +70,11 @@ def emit_contract(lisp_path, *, fmt="edn", output_path=None, blobs=()):
     return run_cmd(args)
 
 
-def run_axiom_json(command, input_path, *, blobs=(), extra=()):
+def run_axiom_json(command, input_path, *, blobs=(), extra=(), env=None):
     args = [AXIOM, command, "--input", input_path, "--format", "json", *extra]
     for name, path in blobs:
         args.extend(["--blob", f"{name}={path}"])
-    proc = run_cmd(args)
+    proc = run_cmd(args, env=env)
     data = json.loads(proc.stdout) if proc.stdout.strip() else None
     return proc.returncode, data, proc.stdout, proc.stderr
 
@@ -158,8 +178,13 @@ class TestFlagshipEquivalence(unittest.TestCase):
                 "pool-healthy-no-z3",
             )
 
-            # 4. Healthy probe with live Z3 -> :allow (0) when z3 is available
+            # 4. Healthy probe with live Z3 -> :allow (0) (mandatory when AXIOM_REQUIRE_Z3=1)
             z3_bin, z3_ver = find_z3()
+            if require_z3_enabled():
+                self.assertTrue(
+                    z3_bin and z3_ver,
+                    "AXIOM_REQUIRE_Z3=1 requires a working z3 binary on PATH or AXIOM_Z3_BIN",
+                )
             if z3_bin and z3_ver:
                 z3_flags = ("--z3", z3_bin, "--require-z3-version", z3_ver)
                 self.assertEquivalentDecision(
@@ -629,20 +654,27 @@ class TestReviewerInspectabilityAndRoundTrip(unittest.TestCase):
             self.assertEqual(e_res.returncode, 0, e_res.stderr)
             self.assertIn(":/", div_edn.read_text(encoding="utf-8"))
 
+            # Always exercise missing-solver behavior (even on CI runners with Z3 installed):
+            # standalone `axiom prove` must parse and validate `:/` cleanly and stop at
+            # missing-solver (exit 5), never EDN syntax error (exit 4).
+            no_z3_env = make_z3_free_env(tmp_dir)
+            rc_miss, doc_miss, out_miss, err_miss = run_axiom_json("prove", div_edn, env=no_z3_env)
+            self.assertEqual(rc_miss, 5, (out_miss, err_miss))
+            self.assertEqual(doc_miss["error"], "operational")
+            self.assertEqual(doc_miss["details"]["reason"], "missing-solver")
+
             z3_bin, z3_ver = find_z3()
+            if require_z3_enabled():
+                self.assertTrue(
+                    z3_bin and z3_ver,
+                    "AXIOM_REQUIRE_Z3=1 requires a working z3 binary on PATH or AXIOM_Z3_BIN",
+                )
             if z3_bin and z3_ver:
                 rc, doc, out, err = run_axiom_json(
                     "prove", div_edn, extra=("--z3", z3_bin, "--require-z3-version", z3_ver)
                 )
                 self.assertEqual(rc, 0, (out, err))
                 self.assertEqual(doc["verdict"], "allow")
-            else:
-                # Without Z3 on PATH, standalone `axiom prove` must parse and validate `:/`
-                # cleanly and stop at missing-solver (exit 5), never EDN syntax error (exit 4).
-                rc, doc, out, err = run_axiom_json("prove", div_edn)
-                self.assertEqual(rc, 5, (out, err))
-                self.assertEqual(doc["error"], "operational")
-                self.assertEqual(doc["details"]["reason"], "missing-solver")
 
 
 class TestNonExecutionSecurityBoundary(unittest.TestCase):
@@ -829,6 +861,13 @@ class TestEmitterHardening(unittest.TestCase):
                 ("dup-dict", "(dict :a 1 :a 2)\n"),
                 ("empty-file", "; comment only\n"),
                 ("nil-blob-input", '(validate-blob-inputs "t" (dict "a" +ax-nil+))\n'),
+                ("kw-space-harness", '(defharness "roundtrip" :required-observations (set-of (kw "a b")))\n'),
+                ("kw-2arg-comma", '(defharness "roundtrip" :required-observations (set-of (kw "ns" "a,b")))\n'),
+                ("kw-2arg-ns-semi", '(defharness "roundtrip" :required-observations (set-of (kw "a;b" "name")))\n'),
+                ("kw-leading-colon", '(defharness "roundtrip" :required-observations (set-of (kw ":foo")))\n'),
+                ("kw-native-space", '(defharness "roundtrip" :required-observations (set-of :|a b|))\n'),
+                ("kw-native-bracket", '(dict :|a[0]| 1)\n'),
+                ("kw-native-quote", '(dict :|a"b| 1)\n'),
             ]
             for label, src in bad_programs:
                 p = tmp_dir / f"{label}.lisp"

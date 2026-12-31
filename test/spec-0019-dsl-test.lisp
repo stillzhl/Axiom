@@ -69,6 +69,26 @@
   (assert-axiom-error (:invalid) (axdsl:kw "a/b" "c"))
   (assert-axiom-error (:invalid) (axdsl:kw "a" "b/c"))
   (assert-axiom-error (:invalid) (axdsl:kw ""))
+  ;; Non-EDN-representable whitespace, delimiters, control chars, and leading ':' fail closed
+  (dolist (bad (list "a b" "a,b" "a;b" "a\"b" "a[b]" "a{b}" "a(b)" "a\\b" "a#b"
+                     "a'b" "a`b" "a~b" "a@b" "a^b"
+                     (format nil "a~Cb" #\Tab)
+                     (format nil "a~Cb" #\Newline)
+                     (format nil "a~Cb" (code-char 0))))
+    (assert-axiom-error (:invalid) (axdsl:kw bad))
+    (assert-axiom-error (:invalid) (axdsl:kw "ns" bad))
+    (assert-axiom-error (:invalid) (axdsl:kw bad "name"))
+    (assert-axiom-error (:invalid) (axdsl:->ax (intern bad :keyword)))
+    (assert-axiom-error (:invalid) (axdsl:emit-edn (axv:make-kw nil bad))))
+  (assert-axiom-error (:invalid) (axdsl:kw ":foo"))
+  (assert-axiom-error (:invalid) (axdsl:kw ":ns" "name"))
+  (assert-axiom-error (:invalid) (axdsl:->ax :|:foo|))
+  (assert-axiom-error (:invalid) (axdsl:emit-edn (axv:make-kw nil ":foo")))
+  (assert-axiom-error (:invalid) (axdsl:kw :|a b|))
+  (assert-axiom-error (:invalid) (axdsl:->ax :|a;b|))
+  (assert-axiom-error (:invalid) (axdsl:->ax :|ns/a b|))
+  (assert-axiom-error (:invalid) (axdsl:kw "ns" "a/b"))
+  (assert-axiom-error (:invalid) (axdsl::%rule-or-inv-id->kw '|bad name|))
   ;; Recursive ->ax over nested CL simple-vectors
   (let ((nested (axdsl:->ax #(#("tap" "admitted") #("reload" "loaded")))))
     (assert-equal "[[\"tap\" \"admitted\"] [\"reload\" \"loaded\"]]" (axdsl:emit-edn nested)))

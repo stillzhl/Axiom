@@ -806,6 +806,9 @@ AXL
   ! grep -q '"/0"' "$spec0012_tmp/prove-real-defs.edn" \
     || { printf '0012 prove real-defs: unexpected /0 helper in model output\n' >&2; exit 1; }
   printf '0012 live Z3 (%s): allow=0, deny=2, version-mismatch=5, blob+json-parse+sha256-text=0, real-div+suite-defs=0\n' "$z3_ver"
+elif [ "${AXIOM_REQUIRE_Z3:-0}" = "1" ]; then
+  printf '0012 live Z3 prove gate FAILED: AXIOM_REQUIRE_Z3=1 set but z3 binary unavailable\n' >&2
+  exit 1
 else
   printf '0012 live Z3 prove gate skipped: z3 binary not configured (set AXIOM_Z3_BIN or install z3 on PATH)\n'
 fi

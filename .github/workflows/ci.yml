@@ -12,11 +12,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Install SBCL and SQLite runtime
+      - name: Install SBCL, SQLite runtime, and pinned Z3
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends sbcl libsqlite3-0
-      - name: Run full verification suite
+          sudo apt-get install -y --no-install-recommends sbcl libsqlite3-0 z3=4.8.12-3.1build1
+          z3_ver="$(z3 --version | awk '{print $3}')"
+          printf 'Installed Z3 version: %s\n' "$z3_ver"
+          test "$z3_ver" = "4.8.12"
+      - name: Run full verification suite (with required live Z3)
+        env:
+          AXIOM_REQUIRE_Z3: "1"
         run: ./scripts/check
 
   verify-macos:
@@ -30,3 +35,7 @@ jobs:
         run: brew install sbcl
       - name: Run Common Lisp verification suite
         run: ./scripts/sbcl --script test/run-tests.lisp
+      - name: Build native Axiom binary
+        run: ./scripts/sbcl --script build.lisp
+      - name: Run Spec 0019 Common Lisp DSL & emitter integration suite
+        run: python3 -I test/test_lisp_dsl.py -v
