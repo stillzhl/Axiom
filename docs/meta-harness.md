@@ -61,6 +61,47 @@ for all four flagship contracts (`pool.lisp`, `service.lisp`, `pass.lisp`, and
 `refined.lisp`), pure declarative `:blob-bindings`, and exact equivalence with
 the existing `.axl` oracles.
 
+### Define completeness (`axiom.dsl`, Spec 0020)
+
+Use the pure completeness verbs exported by `AXIOM.DSL` (imported into
+`AXIOM.DSL.USER`) when you want Axiom to verify explicit rejections, ordered
+effects, non-vacuous model invariants, non-vacuous SMT premise witnesses, and
+explicit exclusions fail-closed:
+
+- `(defcompleteness &rest kvs)` — constructs a strict completeness-mode
+  `:finite-system` (`:strict? true`, rejecting `:strict? false`, `nil`, or
+  non-boolean overrides fail-closed). Requires total unique `(state, input)`
+  rules, declared `:rejections` (every declared rejection exercised, or
+  `:rejections (vec)` paired with a `:no-rejections` exclusion), and static
+  requirement consistency (rejecting conflicting `:possible`/`:forbidden`
+  requirements and model-vs-requirement contradictions at validation time).
+- `(performs input output next-state &optional effects)` — declares a 5-tuple
+  transition response inside `on-state` for systems declaring `:effects`. Pass
+  `nil` for `next-state` to preserve the enclosing state, omit `effects` (or
+  pass `(vec)` / `#()`) for zero effects, or pass an ordered vector of unique
+  declared effects (causal order is significant; `nil`, maps, sets, and scalars
+  fail closed).
+- `(defsystem-invariant id :when pred :assert pred [:assumptions (vec ...)])` —
+  declares a closed, domain-sorted transition-row invariant checked exhaustively
+  across all `|states| * |inputs|` declared rows, failing closed on vacuous
+  premises or violations and recording a concrete `:premise-witness` plus
+  candidate verification status (`:proved`, `:violated`, `:vacuous`, `:unproved`).
+- `(rejections-preserve-state &key id assumptions)` and
+  `(rejections-have-no-effects &key id assumptions)` — convenience constructors
+  for common completeness invariants (`[:is-rejection]` => `[:= :next :state]`
+  and `[:is-rejection]` => `[:no-effects]`).
+- `(defexclusion id category reason &key scope)` — declares an explicit
+  out-of-scope boundary under the closed category vocabulary (`:no-rejections`,
+  `:concurrency`, `:timing`, `:hardware`, `:environment`, `:unmodeled-input`,
+  `:bounded-depth`, `:trust-boundary`, `:other`). Valid on both
+  `defcompleteness` systems and top-level `defharness` contracts (pinned into
+  `contract/digest` when present so exclusion edits invalidate prior reviews).
+- `(defproof-law id &rest kvs)` — constructs a `:proof` SMT declaration with
+  `:premise-witness? true` (failing closed on `nil`/`false`/non-boolean
+  overrides) and optional `:assumptions` vector, extracting and checking a
+  concrete `"premise-witness"` model on live Z3 runs and offline proof evidence
+  (formatting zero-variable `{}` witnesses as `` `(no variables)` ``).
+
 ## Build a language for your project
 
 For the legacy `.axl` transition oracle, see the
@@ -73,9 +114,9 @@ to the rules separately from changes to the implementation.
 
 | What the project defines | What Axiom checks |
 | --- | --- |
-| A verb such as `reserve` expressed as a pure `defn` returning a transition | An integer bound with `defproof` and a reachable change with `defwitness` |
+| A verb such as `reserve` expressed as a pure `defn` returning a transition | An integer bound with `defproof` / `defproof-law` (with `:assumptions` and `:premise-witness?`) and a reachable change with `defwitness` |
 | A finite set of cases and the expected relation between inputs and outputs | Missing cases and concrete disagreements with `defrelation` |
-| A deterministic system with explicit rejections and named traces | Every state/input response, successor and required or forbidden trace with `defsystem` |
+| A deterministic system with explicit rejections, effects, invariants, exclusions, and named traces | Every state/input response, successor, ordered effects, exhaustive model invariants, and required or forbidden traces with `defsystem` / `defcompleteness` |
 | A reader whose retries affect the next call | Reviewed histories and fault controls with `history-gate`, then every reachable concrete step with `refinement-gate` |
 | Recorded events and the facts they imply | Derived goals and trace invariants with `defrule` and `definvariant` |
 | Which checks a task requires | The combined verdict with `defharness`, `deftask` and `defobligation` |
@@ -94,6 +135,19 @@ formal declaration or suite. Both keep their normal exit codes. The
 [worked example](../examples/project-dsl/README.md#review-the-proof) includes
 a short argument for each branch of a worker pool update.
 
+- **Separate evidence boundaries:** Every evaluated obligation carries
+  `:obligation/evidence-class` and `:obligation/bounded?`, and `evaluate --format markdown`
+  separates `## Governance attestations`, `## Formal proofs and exhaustive model checks`,
+  and `## Bounded observations` (with an explicit scope banner and per-obligation
+  evidence-class badge, plus `Evaluated over observed trace facts only.` under
+  `## Trace invariants`).
+- **Assumptions, premise witnesses, model invariants, and exclusions:** Formal
+  proofs display declared `:assumptions` and `- **Premise witness**` (distinct
+  from `:witness`'s `- **One possible case**`) for both live runs and verified
+  offline proof evidence. Completeness-mode finite systems display declared
+  rejections, effects (including an `Effects` column and effect disagreements),
+  `### Model invariants`, and `### Exclusions`, alongside harness-level
+  `## Declared exclusions` (`### Exclusions`).
 - The report uses the evaluated expressions. Check the assumptions first.
   A weaker conclusion or a narrower premise may make the wrong claim easy
   to prove. Expressions without a readable shorthand retain their AXL form.

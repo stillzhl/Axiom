@@ -30,6 +30,10 @@
                  (write-char c out)))
     (write-char #\` out)))
 
+(defun system-text (value)
+  ;; Keep literal backslashes distinct from encoded control characters.
+  (code (label value) :literal t))
+
 (defun diagnostic-markdown (error-data)
   (format nil "# Review unavailable~%~%~A · ~A~%"
           (code (label (field error-data "error"))) (code (label (field error-data "message")))))
@@ -40,8 +44,11 @@
           #'axc:utf16< :key (lambda (pair) (label (car pair))))))
 
 (defun assignments (map)
-  (code (axv:str-join ", " (loop for (key . value) in (pairs map)
-                                  collect (format nil "~A = ~A" (label key) (axc:edn-str value))))))
+  (let ((entries (pairs map)))
+    (if entries
+        (code (axv:str-join ", " (loop for (key . value) in entries
+                                        collect (format nil "~A = ~A" (label key) (axc:edn-str value)))))
+        (code "(no variables)"))))
 
 (defun form-p (form op nargs)
   (and (axv:ax-vec-p form) (= (axv:ax-count form) (1+ nargs))
@@ -100,6 +107,7 @@
   (let* ((sorts (field decl "sorts"))
          (vars (pairs sorts))
          (premise (field decl "premise"))
+         (assumptions (items (field decl "assumptions")))
          (step (and (form-p premise "and" 2)
                     (conditional-parts (arg premise 2)))))
     (when vars
@@ -109,14 +117,18 @@
           (format out "- **Variable types** ~A~%" (assignments sorts))))
     (when (field decl "defs")
       (format out "- **Definitions** ~A~%" (code (axc:edn-str (field decl "defs")))))
+    (when assumptions
+      (format out "- **Assumptions** ~A~%"
+              (axv:str-join "; " (mapcar #'system-text assumptions))))
     (if step
         (format out "- **Assume** ~A~%- **Update** ~A~%"
                 (code (expression (arg premise 1))) (code (expression (arg premise 2))))
         (format out "- **Assume** ~A~%" (code (expression premise))))))
 
 (defun show-result (out kind result live)
-  (let ((reason (field result "reason"))
-        (model (field result "model")))
+  (let ((reason (when result (field result "reason")))
+        (model (when result (field result "model")))
+        (premise-witness (when result (field result "premise-witness"))))
     (cond
       ((not result) (format out "- **Unchecked.** No result is available for this claim.~%"))
       ((not live)
@@ -139,6 +151,8 @@
       ((axv:kw-is reason nil "unpinned-solver")
        (format out "- **Unchecked.** Pin a Z3 version to run this gate.~%"))
       (t (format out "- **Unresolved** ~A~%" (code (label reason)))))
+    (when (and result (axv:ax-map-p premise-witness))
+      (format out "- **Premise witness** ~A~%" (assignments premise-witness)))
     (when (and live (axv:ax-map-p model))
       (format out "- **~A** ~A~%"
               (if (axv:kw-is kind nil "witness") "One possible case" "Counterexample")
@@ -171,7 +185,7 @@
           for together = (and previous (axv:kw-is kind nil "witness")
                               (axv:kw-is (field previous "kind") nil "proof")
                               (every (lambda (key) (axv:ax-equal (field previous key) (field decl key)))
-                                     '("sorts" "defs" "premise")))
+                                     '("sorts" "defs" "premise" "assumptions")))
           do (when (and result (not (axv:ax-equal id (field result "id"))))
                (axv:operational! "Declaration and result IDs differ" nil))
              (unless together
@@ -254,9 +268,69 @@
     (format out "    Note over A,B: ~A ~A~%" comparison (diagram-label target aliases)))
   (format out "```~%~%"))
 
-(defun system-text (value)
-  ;; Keep literal backslashes distinct from encoded control characters.
-  (code (label value) :literal t))
+(defun format-effects (effs)
+  (let ((els (items effs)))
+    (if els
+        (format nil "[~A]" (axv:str-join ", " (mapcar #'system-text els)))
+        "`[]`")))
+
+(defun format-row-witness (row-map)
+  (let* ((base (format nil "state ~A, input ~A, reply ~A, next ~A"
+                       (system-text (field row-map "state"))
+                       (system-text (field row-map "input"))
+                       (system-text (field row-map "output"))
+                       (system-text (field row-map "next"))))
+         (effs (field row-map "effects")))
+    (if effs
+        (format nil "~A, effects ~A" base (format-effects effs))
+        base)))
+
+(defun show-exclusions (out exclusions &key (heading "### Exclusions"))
+  (when exclusions
+    (format out "~A~%~%" heading)
+    (format out "| ID | Category | Scope | Reason |~%| --- | --- | --- | --- |~%")
+    (dolist (ex exclusions)
+      (let ((scope (field ex "scope")))
+        (format out "| ~A | ~A | ~A | ~A |~%"
+                (system-text (field ex "id"))
+                (system-text (field ex "category"))
+                (if scope (system-text scope) "—")
+                (system-text (field ex "reason")))))
+    (terpri out)))
+
+(defun show-system-invariants (out invs)
+  (when invs
+    (format out "### Model invariants~%~%")
+    (dolist (inv invs)
+      (let ((id (field inv "id"))
+            (status (field inv "status"))
+            (checked (field inv "checked-transitions"))
+            (total (field inv "total-transitions"))
+            (matched (field inv "matched-transitions"))
+            (when-expr (field inv "when"))
+            (assert-expr (field inv "assert"))
+            (assumptions (items (field inv "assumptions")))
+            (witness (field inv "premise-witness"))
+            (cand-status (field inv "candidate-status"))
+            (cand-cex (field inv "candidate-counterexample")))
+        (format out "#### ~A · ~A · checked ~A of ~A transitions (~A matched)~%~%"
+                (system-text id)
+                (string-upcase (label status))
+                (label checked) (label total) (label matched))
+        (format out "- **When** ~A~%" (system-text when-expr))
+        (format out "- **Assert** ~A~%" (system-text assert-expr))
+        (when assumptions
+          (format out "- **Assumptions** ~A~%"
+                  (axv:str-join "; " (mapcar #'system-text assumptions))))
+        (when (axv:ax-map-p witness)
+          (format out "- **Premise witness** ~A~%" (format-row-witness witness)))
+        (when cand-status
+          (format out "- **Candidate status** ~A~A~%"
+                  (system-text cand-status)
+                  (if (axv:ax-map-p cand-cex)
+                      (format nil " · counterexample ~A" (format-row-witness cand-cex))
+                      "")))
+        (terpri out)))))
 
 (defun show-trace-result (out claim result aliases index)
   (let* ((forbidden (axv:kw-is (field claim "kind") nil "forbidden"))
@@ -308,12 +382,25 @@
   (let ((reason (field report "reason")) (problem (field report "counterexample")))
     (cond
       ((axv:kw-is reason nil "transition-mismatch")
-       (let ((expected (field problem "expected")) (actual (field problem "actual")))
-         (format out "**First disagreement** · In ~A, input ~A should return ~A and leave the system in ~A. "
-                 (system-text (field problem "state")) (system-text (field problem "input"))
-                 (system-text (arg expected 0)) (system-text (arg expected 1)))
-         (format out "The candidate returns ~A and ends in ~A.~%~%"
-                 (system-text (arg actual 0)) (system-text (arg actual 1)))))
+       (let* ((expected (field problem "expected"))
+              (actual (field problem "actual"))
+              (with-effects-p (and (= (axv:ax-count expected) 3)
+                                   (= (axv:ax-count actual) 3))))
+         (if with-effects-p
+             (progn
+               (format out "**First disagreement** · In ~A, input ~A should return ~A, leave the system in ~A, and emit effects ~A. "
+                       (system-text (field problem "state")) (system-text (field problem "input"))
+                       (system-text (arg expected 0)) (system-text (arg expected 1))
+                       (format-effects (arg expected 2)))
+               (format out "The candidate returns ~A, ends in ~A, and emits effects ~A.~%~%"
+                       (system-text (arg actual 0)) (system-text (arg actual 1))
+                       (format-effects (arg actual 2))))
+             (progn
+               (format out "**First disagreement** · In ~A, input ~A should return ~A and leave the system in ~A. "
+                       (system-text (field problem "state")) (system-text (field problem "input"))
+                       (system-text (arg expected 0)) (system-text (arg expected 1)))
+               (format out "The candidate returns ~A and ends in ~A.~%~%"
+                       (system-text (arg actual 0)) (system-text (arg actual 1)))))))
       ((axv:kw-is reason nil "initial-mismatch")
        (format out "**First disagreement** · The initial states differ.~%~%"))
       ((axv:kw-is reason nil "requirement-violated")
@@ -339,6 +426,12 @@
                              (or (axv:kw-is reason nil "stale-contract")
                                  (axv:kw-is reason nil "stale-subject")
                                  (axv:kw-is reason nil "missing-subject"))))
+         (has-rejections-p (axv:ax-map-contains-kw? system "rejections"))
+         (rejections (items (field system "rejections")))
+         (has-effects-p (axv:ax-map-contains-kw? system "effects"))
+         (effects (items (field system "effects")))
+         (invariants (items (field report "invariants")))
+         (exclusions (items (or (field system "exclusions") (field report "exclusions"))))
          (claims (items (field system "requirements")))
          (results (items (field report "requirements"))))
     (if stale-bound-p
@@ -348,6 +441,16 @@
         (format out "**~A of ~A transitions supplied.** Required start ~A. Candidate start ~A.~%~%"
                 (label (field report "observed")) (label (field report "expected"))
                 (system-text (field system "initial")) (if initial (system-text initial) "unavailable")))
+    (when has-rejections-p
+      (if rejections
+          (format out "Declared rejections ~A.~%~%"
+                  (axv:str-join ", " (mapcar #'system-text rejections)))
+          (format out "Declared rejections: none (explicit `:no-rejections` exclusion).~%~%")))
+    (when has-effects-p
+      (if effects
+          (format out "Declared effects ~A.~%~%"
+                  (axv:str-join ", " (mapcar #'system-text effects)))
+          (format out "Declared effects: none.~%~%")))
     (show-disagreement out report)
     (when missing
       (format out "~D missing state/input pair~:P. First missing input ~A in ~A.~%~%"
@@ -358,10 +461,27 @@
     (format out "### Required transitions~%~%")
     (show-state-diagram out system aliases)
     (format out "<details>~%<summary>All required transitions</summary>~%~%")
-    (format out "| State | Input | Reply | Next state |~%| --- | --- | --- | --- |~%")
-    (dolist (row (items (field system "transitions")))
-      (format out "| ~{~A~^ | ~} |~%" (mapcar #'system-text (items row))))
-    (format out "~%</details>~%~%### Simulations~%~%")
+    (if has-effects-p
+        (progn
+          (format out "| State | Input | Reply | Next state | Effects |~%| --- | --- | --- | --- | --- |~%")
+          (dolist (row (items (field system "transitions")))
+            (let ((effs (items (arg row 4))))
+              (format out "| ~A | ~A | ~A | ~A | ~A |~%"
+                      (system-text (arg row 0))
+                      (system-text (arg row 1))
+                      (system-text (arg row 2))
+                      (system-text (arg row 3))
+                      (if effs
+                          (axv:str-join ", " (mapcar #'system-text effs))
+                          "—")))))
+        (progn
+          (format out "| State | Input | Reply | Next state |~%| --- | --- | --- | --- |~%")
+          (dolist (row (items (field system "transitions")))
+            (format out "| ~{~A~^ | ~} |~%" (mapcar #'system-text (items row))))))
+    (format out "~%</details>~%~%")
+    (show-system-invariants out invariants)
+    (show-exclusions out exclusions)
+    (format out "### Simulations~%~%")
     (format out "Simulations start at the candidate’s initial state. A forbidden trace is a violation only when every reply and any specified final state match. Each verdict applies to that exact trace.~%~%")
     (unless (= (length claims) (length results))
       (axv:operational! "Requirement and result counts differ" nil))
@@ -492,6 +612,48 @@
                     (t "No"))))
     (format out "~%**Proof boundary.** The result covers the supplied deterministic machine from its start. Applying it to running code requires complete state capture and faithful atomic steps.~%")))
 
+(defun obligation-evidence-meta (ob result)
+  (let* ((ev-cls (field result "obligation/evidence-class"))
+         (bnd (field result "obligation/bounded?"))
+         (kind (field ob "kind")))
+    (if (and ev-cls (axv:ax-bool-p bnd))
+        (values (label ev-cls) (axv:ax-bool-val bnd))
+        (cond
+          ((axv:kw-is kind nil "formal-proof") (values "formal-proof" nil))
+          ((axv:kw-is kind nil "finite-system") (values "exhaustive-finite-model" nil))
+          ((axv:kw-is kind nil "finite-refinement") (values "finite-refinement" nil))
+          ((axv:kw-is kind nil "contract-review") (values "governance-attestation" nil))
+          (t (values "bounded-observation" t))))))
+
+(defun show-obligation (out ob result ev-class bounded-p)
+  (let ((id (field ob "id"))
+        (kind (field ob "kind"))
+        (report (field result "obligation/report")))
+    (format out "~%### ~A · ~A~%~%**~A** · ~A · Evidence class: ~A (~A)~%~%"
+            (cond ((axv:kw-is kind nil "formal-proof") "Model checks")
+                  ((axv:kw-is kind nil "relation-table") "Observed behavior")
+                  ((axv:kw-is kind nil "finite-system") "Finite system")
+                  ((axv:kw-is kind nil "contract-review") "Contract review")
+                  ((axv:kw-is kind nil "history-suite") "Implementation histories")
+                  ((axv:kw-is kind nil "finite-refinement") "Finite refinement")
+                  (t "Obligation"))
+            (code (label id))
+            (string-capitalize (label (field result "obligation/truth")))
+            (code (label (field result "obligation/reason")))
+            (code ev-class)
+            (if bounded-p "bounded" "unbounded-within-model"))
+    (cond ((axv:kw-is kind nil "formal-proof")
+           (show-solver out report)
+           (show-declarations out (or (field ob "suite") ob) report))
+          ((axv:kw-is kind nil "relation-table")
+           (show-table out (field ob "relation") report))
+          ((axv:kw-is kind nil "contract-review") (show-contract-review out report))
+          ((axv:kw-is kind nil "history-suite") (show-histories out report))
+          ((axv:kw-is kind nil "finite-refinement")
+           (show-refinement out (field ob "concrete") report))
+          ((axv:kw-is kind nil "finite-system")
+           (show-system out (field ob "system") report)))))
+
 (defun harness-markdown (harness decision)
   (with-output-to-string (out)
     (format out "# Correctness review for ~A~%~%**~A**~%"
@@ -499,39 +661,50 @@
             (string-upcase (label (field decision "verdict"))))
     (when (items (field decision "missing-observations"))
       (format out "~%Missing observations ~A~%" (code (axc:edn-str (field decision "missing-observations")))))
-    (loop for ob in (items (field harness "obligations"))
-          for result in (items (field decision "obligations"))
-          for id = (field ob "id")
-          for kind = (field ob "kind")
-          for report = (field result "obligation/report")
-          do (unless (axv:ax-equal id (field result "obligation/id"))
-               (axv:operational! "Obligation and result IDs differ" nil))
-             (format out "~%## ~A · ~A~%~%**~A** · ~A~%~%"
-                     (cond ((axv:kw-is kind nil "formal-proof") "Model checks")
-                           ((axv:kw-is kind nil "relation-table") "Observed behavior")
-                           ((axv:kw-is kind nil "finite-system") "Finite system")
-                           ((axv:kw-is kind nil "contract-review") "Contract review")
-                           ((axv:kw-is kind nil "history-suite") "Implementation histories")
-                           ((axv:kw-is kind nil "finite-refinement") "Finite refinement")
-                           (t "Obligation"))
-                     (code (label id)) (string-capitalize (label (field result "obligation/truth")))
-                     (code (label (field result "obligation/reason"))))
-             (cond ((axv:kw-is kind nil "formal-proof")
-                    (show-solver out report)
-                    (show-declarations out (or (field ob "suite") ob) report))
-                   ((axv:kw-is kind nil "relation-table")
-                    (show-table out (field ob "relation") report))
-                   ((axv:kw-is kind nil "contract-review") (show-contract-review out report))
-                   ((axv:kw-is kind nil "history-suite") (show-histories out report))
-                   ((axv:kw-is kind nil "finite-refinement")
-                    (show-refinement out (field ob "concrete") report))
-                   ((axv:kw-is kind nil "finite-system")
-                    (show-system out (field ob "system") report))))
+    (let ((obs (items (field harness "obligations")))
+          (results (items (field decision "obligations")))
+          (governance nil)
+          (formal nil)
+          (bounded nil))
+      (unless (= (length obs) (length results))
+        (axv:operational! "Obligation and result counts differ" nil))
+      (loop for ob in obs
+            for result in results
+            do (unless (axv:ax-equal (field ob "id") (field result "obligation/id"))
+                 (axv:operational! "Obligation and result IDs differ" nil))
+               (multiple-value-bind (ev-class bounded-p) (obligation-evidence-meta ob result)
+                 (let ((entry (list ob result ev-class bounded-p)))
+                   (cond
+                     (bounded-p (push entry bounded))
+                     ((string= ev-class "governance-attestation") (push entry governance))
+                     (t (push entry formal))))))
+      (setf governance (nreverse governance)
+            formal (nreverse formal)
+            bounded (nreverse bounded))
+      (when governance
+        (format out "~%## Governance attestations~%")
+        (dolist (entry governance)
+          (apply #'show-obligation out entry)))
+      (when formal
+        (format out "~%## Formal proofs and exhaustive model checks~%~%")
+        (format out "These obligations check all assignments within stated assumptions, every declared deterministic state/input pair, or every reachable concrete step.~%")
+        (dolist (entry formal)
+          (apply #'show-obligation out entry)))
+      (when bounded
+        (format out "~%## Bounded observations~%~%")
+        (format out "These obligations check only observed rows, bounded history depths, sampled seeds, or trace runs. Passing bounded observations does not establish an unbounded proof.~%")
+        (dolist (entry bounded)
+          (apply #'show-obligation out entry))))
     (when (items (field decision "invariants"))
-      (format out "~%## Trace invariants~%~%")
+      (format out "~%## Trace invariants~%~%Evaluated over observed trace facts only.~%~%")
       (dolist (inv (items (field decision "invariants")))
         (format out "- ~A · ~A~%" (code (label (field inv "invariant/id")))
                 (code (label (field inv "invariant/truth"))))))
+    (let ((harness-exclusions (items (or (field harness "exclusions")
+                                         (field decision "exclusions")))))
+      (when harness-exclusions
+        (format out "~%## Declared exclusions~%~%")
+        (show-exclusions out harness-exclusions :heading "### Exclusions")))
     (dolist (task (items (field decision "tasks")))
       (unless (axv:kw-is (field task "result") nil "allow")
         (format out "~%Task ~A · ~A~%" (code (label (field task "task/id")))

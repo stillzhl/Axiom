@@ -1,6 +1,6 @@
 # 0020 — Verification Record
 
-Status: **T1 authored (`gemini-4-neon-high`, family `:neon`) and independently APPROVED in Round 2 by a distinct frontier model family (`carbon-reviewer-0020`, `gemini-4-carbon-high`, family `:carbon`, board post `#41`); `T2`–`T4` implementation authorized and in progress.**
+Status: **T1–T4 implemented on `feat/spec-0020-define-completeness`, locally verified via `AXIOM_REQUIRE_Z3=1 ./scripts/check` with pinned Z3 `4.8.12`, and independently audited (`PASS_WITH_MINOR_NOTES`, `0 P0`, `0 P1`) by `impl-verifier-0020` (`gemini-4-carbon-high`, `:carbon`, `#49`); ready for remote CI & human review/merge.**
 
 ## T1 Pre-Implementation Modeling & Documentation (2026-12-31)
 
@@ -42,6 +42,33 @@ Status: **T1 authored (`gemini-4-neon-high`, family `:neon`) and independently A
   - **Stage 3 (`03-verified-target-allow.edn`):** `evaluate` exit `0` (`:allow`), `26/26` obligations `:satisfied`, `1` quarantined `:claim-asserted` event ignored, `agent-gate --protocol claude-stop-hook` `"approve"`, `decision/id = sha256:4b48726719e6b63272876f874fee0cc32a7892fa6ecd600ab651ba81dff46450`.
   - **Exhaustive Stage-3 red-team probes (`501/501` blocked, `0` false accepts):** `83/83` exhaustive single-fact-drop probes blocked (`droppable=[]`) + `391/391` exhaustive per-argument mutations across every non-probe-ID argument of all `83` Stage-3 facts blocked (`escaped=[]`) + `27/27` targeted Round-1 & Round-2 red-team attacks blocked.
 
-## T2–T4 Implementation & Verification
+## T2–T4 Implementation & Verification (2026-12-31)
 
-- In progress following Round-2 cross-family approval (`#41`).
+- **T2 — Pure Completeness Kernel** (`src/system.lisp`, `src/histories.lisp`, `src/smt.lisp`, `src/harness.lisp`, `src/execute.lisp`, `test/spec-0020-completeness-test.lisp`, `test/run-tests.lisp`):
+  - Implemented deterministic totality (`:duplicate-transition-rule`, `:incomplete-rules` + `:missing-rules`), completeness-mode mandatory `:rejections` + `:no-rejections` exclusion rules + `:contradictory-strict-flag` + `:contradictory-no-rejections-exclusion`, ordered unique 5-tuple `:effects` (including pre-staleness 4/5-tuple wire acceptance and `src/histories.lisp` 5-tuple `"control-survived"` projection), static req-vs-req and model-vs-req contradiction checks, closed domain-sorted invariant compiler/prover with exhaustive model verification & candidate status (`:proved`/`:violated`/`:vacuous`/`:unproved`), closed 9-category `validate-exclusions!`, SMT `:assumptions` + `:premise-witness?` (live + unpinned S7 + offline `verify-proof-evidence`), conditional harness `:exclusions` digest pinning, `:obligation/evidence-class` / `:obligation/bounded?` across all 13 obligation kinds, and `"src/smt.lisp"` + `"src/relation.lisp"` in `axexec:+kernel-paths+`.
+  - T2 verification: `./scripts/sbcl --script test/run-tests.lisp` -> `104 passed, 0 failed (2,692 assertions)`; `./scripts/sbcl --script build.lisp` -> `0 warnings, exit 0`.
+
+- **T3 — Common Lisp Completeness DSL & Structured Markdown Review** (`src/packages.lisp`, `src/dsl.lisp`, `src/review.lisp`, `docs/meta-harness.md`, `test/spec-0020-dsl-review-test.lisp`, `test/run-tests.lisp`):
+  - Exported `defcompleteness`, `performs`, `defsystem-invariant`, `rejections-preserve-state`, `rejections-have-no-effects`, `defexclusion`, and `defproof-law` with fail-closed boolean override guards and strict sequence coercion (`%coerce-strict-seq->ax-vec`), `:exclusions` pinning in `defharness`/`contract-digest`, hardened `%md-code` escaping, and `## Declared Exclusions` in `inspect-markdown`.
+  - Updated `axiom.review` (`harness-markdown`, `proof-markdown`, `show-declarations`, `show-system`): empty `{}` witness rendered as `` `(no variables)` ``, distinct `## Governance attestations` / `## Formal proofs and exhaustive model checks` / `## Bounded observations` sections with scope banners and per-obligation evidence-class badges, `Evaluated over observed trace facts only.` under `## Trace invariants`, `"assumptions"` in `together` grouping, `- **Premise witness**` (live + verified offline) distinct from `- **One possible case**`, finite-system rejections/effects/`### Model invariants`/`### Exclusions`, and full literal escaping.
+  - T3 verification: `./scripts/sbcl --script build.lisp` -> `0 warnings, exit 0`; `./scripts/sbcl --script test/run-tests.lisp` -> `109 passed, 0 failed (2,864 assertions)`.
+
+- **T4 — Runnable Completeness Example, E2E Acceptance Suite & CI Gate Wiring** (`examples/define-completeness/contracts/{queue_gate.lisp,probe.py}`, `examples/define-completeness/README.md`, `test/test_define_completeness.py`, `scripts/check`, `.github/workflows/ci.yml`):
+  - Authored consumer-neutral runnable completeness example (`contracts/queue_gate.lisp` + `contracts/probe.py`) and updated `examples/define-completeness/README.md`.
+  - Added `test/test_define_completeness.py` (`11/11` E2E CLI test groups covering runnable example healthy + 4 mutated probes, totality/rejections/effects/history-suite `control-survived`, all 5 contradictory requirement kinds, finite-system invariant static errors + 4 candidate statuses, live Z3 `4.8.12` `defproof-law` premise witnesses + unpinned S7 + vacuous premise + empty-sorts `(no variables)`, unconditional offline `verify-proof-evidence` + missing-solver Z3-free path, exclusions digest pinning & legacy `examples/history-checks/review.json` digest parity, bounded-vs-proof JSON & Markdown separation + HTML/SVG/pipe/backtick escaping, and CL DSL fail-closed guards).
+  - Verified macOS Z3-absent path cleanly (`python3 -I test/test_define_completeness.py` passes with live Z3 test skipped when Z3 absent and `AXIOM_REQUIRE_Z3` unset; fails closed when `AXIOM_REQUIRE_Z3=1` and Z3 absent) and added `python3 -I test/test_define_completeness.py -v` to `verify-macos` in `.github/workflows/ci.yml`.
+  - Wired Spec 0020 static purity checks (7 core modules + `:use #:cl`), `test/test_define_completeness.py`, verbatim `defspec0020-harness` helper parity, live `./scripts/axiom-dsl-emit` byte-for-byte parity against checked-in `examples/define-completeness/{01,02,03}-*.edn`, CLI gate checks (`01` defer+next, `02` deny, `03` allow+approve), and `10/10` Stage-3 mutation probes into `scripts/check`.
+
+- **Full Local Gate (`AXIOM_REQUIRE_Z3=1 ./scripts/check` with pinned Z3 `4.8.12`):**
+  - `git diff --check`: clean.
+  - `./scripts/sbcl --script test/run-tests.lisp`: **`109 passed, 0 failed (2,864 assertions)`**.
+  - Spec `0001`–`0019` regression gates: 100% green (including `0011` 7/7, `0012` live Z3 `4.8.12` + 31/31 probes, `0013` 12/12, `0015` 13/13 + 5/5, `0016` 13/13, `0017` 11/11 + 1,527 refinement cases, `0018` 7/7 + 68,544 legacy & 612 bound differential cases + 9/9 probes, `0019` static purity + 22/22 `test_lisp_dsl.py` + 10/10 probes).
+  - Spec `0020` gates: static purity (`7` core modules + `:use #:cl`) passed, `test/test_define_completeness.py` (`11/11` OK with live Z3 `4.8.12`), CL/EDN helper & re-emission byte parity + `01`/`02`/`03` CLI gates + `10/10` Stage-3 mutation probes passed.
+  - **Exit code:** `0`.
+
+## Independent Post-Implementation Audit (`impl-verifier-0020`, `gemini-4-carbon-high`, `:carbon`)
+
+- **Auditor:** `impl-verifier-0020` pinned to **`gemini-4-carbon-high`** (distinct model family `:carbon`, strictly read-only, board post `#49`).
+- **Verdict:** **`PASS_WITH_MINOR_NOTES`** (`0` `P0`, `0` `P1`, `1` non-blocking `P2` note confirming `%kv-pairs->map` rejects raw CL `cons` lists fail-closed before `%coerce-strict-seq->ax-vec` per Spec 0019 `design.md:69`, while `#(...)`, `(vec ...)`, and `(lst ...)` work everywhere).
+- **Independent checks verified:** full completeness-mode `:rejections`/`:strict?`/`:no-rejections` matrix, ordered unique 5-tuple `:effects` + stale 4-tuple `:stale-contract` + `histories.lisp`/`refinement.lisp` 5-tuple projection, all 5 static requirement contradiction checks, closed domain-sorted invariant bounds (depth `32`/`33`, nodes `256`/`257`, `128`/`129` invariants/exclusions, `32`/`33` assumptions, `512`/`513` text caps) & candidate statuses, live Z3 `4.8.12` premise witnesses + empty-sorts `(no variables)` + offline `verify-proof-evidence` + `spec-0012-smt-test.lisp:75` parity, conditional `:exclusions` digest pinning, all 13 obligation evidence classes + Markdown section separation & escaping, `7` pure `:use #:cl` core modules, `AXIOM_REQUIRE_Z3=1 ./scripts/check` (`exit 0`), and simulated macOS Z3-free `PATH` (`exit 0` without `AXIOM_REQUIRE_Z3`, `exit 1` with `AXIOM_REQUIRE_Z3=1`).
+- **Remote CI / Human Merge Gate:** Pushed for GitHub Actions Ubuntu + macOS CI and human review/merge.

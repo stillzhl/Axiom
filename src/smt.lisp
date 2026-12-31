@@ -806,8 +806,12 @@
 ;;; ------------------------------------------------------------------
 ;;; Declaration & Suite Validation
 
+(defconstant +max-smt-assumptions+ 64)
+(defconstant +max-smt-assumption-length+ 512)
+
 (defparameter +decl-allowed-keys+
-  '("schema/version" "kind" "id" "sorts" "premise" "conclusion" "defs" "timeout-ms" "description"))
+  '("schema/version" "kind" "id" "sorts" "premise" "conclusion"
+    "defs" "timeout-ms" "description" "assumptions" "premise-witness?"))
 
 (defparameter +suite-allowed-keys+
   '("schema/version" "id" "defs" "declarations" "timeout-ms" "description"))
@@ -961,6 +965,32 @@
                    (unless (axv:ax-str-p d)
                      (axv:invalid! "declaration :description must be a string" nil))
                    (axv:ax-str-val d))))
+         (assumptions
+           (when (axv:ax-map-contains-kw? decl "assumptions")
+             (let ((av (axv:ax-map-get-kw decl "assumptions")))
+               (unless (axv:ax-nil-p av)
+                 (unless (and (axv:ax-vec-p av)
+                              (<= (axv:ax-count av) +max-smt-assumptions+))
+                   (axv:invalid! "declaration :assumptions must be a vector of at most 64 strings"
+                                 (axv:ax-map-of "reason" (axv:kw "invalid-assumptions"))))
+                 (loop for item across (axv:ax-vec-items av)
+                       do (unless (and (axv:ax-str-p item)
+                                       (axv:non-blank-str-p (axv:ax-str-val item)
+                                                            +max-smt-assumption-length+))
+                            (axv:invalid! "Each declaration assumption must be a non-blank string of at most 512 characters"
+                                          (axv:ax-map-of "reason" (axv:kw "invalid-assumptions")))))
+                 av))))
+         (premise-witness-p
+           (when (axv:ax-map-contains-kw? decl "premise-witness?")
+             (let ((pw (axv:ax-map-get-kw decl "premise-witness?")))
+               (unless (axv:ax-nil-p pw)
+                 (unless (axv:ax-bool-p pw)
+                   (axv:invalid! "declaration :premise-witness? must be a boolean"
+                                 (axv:ax-map-of "reason" (axv:kw "invalid-premise-witness"))))
+                 (when (and (axv:ax-bool-val pw) (string= kind-str "witness"))
+                   (axv:invalid! ":premise-witness? is only valid on :proof and :mutant declarations"
+                                 (axv:ax-map-of "reason" (axv:kw "invalid-premise-witness"))))
+                 (axv:ax-bool-val pw)))))
          (ctx (%make-compile-ctx))
          (sort-entries nil)
          (env nil))
@@ -1009,6 +1039,12 @@
         (when desc
           (setf norm-pairs (append norm-pairs
                                    (list (cons (axv:kw "description") (axv:make-ax-str desc))))))
+        (when assumptions
+          (setf norm-pairs (append norm-pairs
+                                   (list (cons (axv:kw "assumptions") assumptions)))))
+        (when premise-witness-p
+          (setf norm-pairs (append norm-pairs
+                                   (list (cons (axv:kw "premise-witness?") axv:+true+)))))
         (list :kind (axv:kw kind-str)
               :kind-str kind-str
               :id id-str
@@ -1017,6 +1053,8 @@
               :premise-ir prem-ir
               :conclusion-ir conc-ir
               :timeout-ms timeout-ms
+              :assumptions assumptions
+              :premise-witness-p premise-witness-p
               :node-count (compile-ctx-node-count ctx)
               :normalized (axv:pairs->ax-map norm-pairs))))))
 
@@ -1352,13 +1390,14 @@
 
 (defun compile-queries-from-ir (compiled &key timeout-ms)
   (let* ((kind-str (getf compiled :kind-str))
+         (prem-wit-p (not (null (getf compiled :premise-witness-p))))
          (specs (cond
                   ((string= kind-str "proof")
-                   '(("premise" "sat" nil)
-                     ("negated-conclusion" "unsat" t)))
+                   (list (list "premise" "sat" prem-wit-p)
+                         (list "negated-conclusion" "unsat" t)))
                   ((string= kind-str "mutant")
-                   '(("premise" "sat" nil)
-                     ("negated-conclusion" "sat" t)))
+                   (list (list "premise" "sat" prem-wit-p)
+                         (list "negated-conclusion" "sat" t)))
                   ((string= kind-str "witness")
                    '(("witness" "sat" t))))))
     (loop for (phase-str exp-str extract-p) in specs
@@ -1987,7 +2026,7 @@
     (cond
       ((and (string= kind-str "proof") (string= phase-str "premise"))
        (if (string= status-str "sat")
-           (make-classification "continue" "premise-sat")
+           (make-classification "continue" "premise-sat" eff-model)
            (make-classification "deny" "vacuous-premise")))
       ((and (string= kind-str "proof") (string= phase-str "negated-conclusion"))
        (if (string= status-str "unsat")
@@ -1999,7 +2038,7 @@
            (make-classification "deny" "unreachable-witness")))
       ((and (string= kind-str "mutant") (string= phase-str "premise"))
        (if (string= status-str "sat")
-           (make-classification "continue" "premise-sat")
+           (make-classification "continue" "premise-sat" eff-model)
            (make-classification "deny" "vacuous-premise")))
       ((and (string= kind-str "mutant") (string= phase-str "negated-conclusion"))
        (if (string= status-str "sat")
@@ -2086,8 +2125,21 @@
                (setf model (axv:ax-map-get-kw parsed "model"))
                (return-from resolve-solve-result
                  (values "sat" "malformed-model" raw-st fup-st reason-unk nil
-                         (opt-str-val (axv:ax-map-get-kw parsed "error")))))))))
+                         (opt-str-val (axv:ax-map-get-kw parsed "error"))))))))
+      (when (and (axv:kw-is (axv:ax-map-get-kw query "phase") nil "premise")
+                 (not (axv:ax-map-p model)))
+        (return-from resolve-solve-result
+          (values "sat" "malformed-model" raw-st fup-st reason-unk nil
+                  (or err-str "missing premise witness model")))))
     (values st nil raw-st fup-st reason-unk (if (and model (not (axv:ax-nil-p model))) model axv:+nil+) err-str)))
+
+(defun attach-decl-completeness-fields (report compiled premise-witness)
+  (let ((out report))
+    (when (getf compiled :assumptions)
+      (setf out (axv:ax-map-assoc-kw out "assumptions" (getf compiled :assumptions))))
+    (when (getf compiled :premise-witness-p)
+      (setf out (axv:ax-map-assoc-kw out "premise-witness" (or premise-witness axv:+nil+))))
+    out))
 
 (defun evaluate-suite (suite &key solve-fn z3-version blob-digests timeout-ms admission-p)
   (let* ((norm-suite (validate-suite! suite))
@@ -2119,16 +2171,18 @@
                                               (cons (axv:ax-map-get-kw q "phase")
                                                     (axv:ax-map-get-kw q "script-digest")))
                                             queries))
-                      collect (axv:ax-map-of "id" (axv:make-ax-str (getf compiled :id))
-                                             "kind" (getf compiled :kind)
-                                             "declaration-digest" (axv:make-ax-str d-dig)
-                                             "z3-version" axv:+nil+
-                                             "verdict" (axv:kw "defer")
-                                             "reason" (axv:kw "unpinned-solver")
-                                             "exit-code" (axv:make-ax-int 3)
-                                             "model" axv:+nil+
-                                             "script-digests" sd-map
-                                             "phases" (axv:ax-vec-of)))))
+                      collect (attach-decl-completeness-fields
+                               (axv:ax-map-of "id" (axv:make-ax-str (getf compiled :id))
+                                              "kind" (getf compiled :kind)
+                                              "declaration-digest" (axv:make-ax-str d-dig)
+                                              "z3-version" axv:+nil+
+                                              "verdict" (axv:kw "defer")
+                                              "reason" (axv:kw "unpinned-solver")
+                                              "exit-code" (axv:make-ax-int 3)
+                                              "model" axv:+nil+
+                                              "script-digests" sd-map
+                                              "phases" (axv:ax-vec-of))
+                               compiled nil))))
              (rep-digest (axc:digest
                           (axv:ax-map-of "suite-digest" (axv:make-ax-str s-digest)
                                          "verdict" (axv:kw "defer")
@@ -2165,7 +2219,8 @@
                                          queries))
                    collect
                    (let ((phase-reports nil)
-                         (final-cls nil))
+                         (final-cls nil)
+                         (premise-witness nil))
                      (dolist (q queries)
                        (let* ((raw-res (funcall solve-fn q))
                               (phase-kw (axv:ax-map-get-kw q "phase"))
@@ -2173,6 +2228,12 @@
                               (sdig (axv:ax-map-get-kw q "script-digest")))
                          (multiple-value-bind (st reason-override raw-st fup-st reason-unk model err-str)
                              (resolve-solve-result q raw-res)
+                           (when (and (getf compiled :premise-witness-p)
+                                      (axv:kw-is phase-kw nil "premise")
+                                      (string= st "sat")
+                                      (null reason-override)
+                                      (axv:ax-map-p model))
+                             (setf premise-witness model))
                            (let* ((cls (classify-query-outcome (getf compiled :kind)
                                                                phase-kw
                                                                st
@@ -2195,16 +2256,18 @@
                              (setf final-cls cls)
                              (unless (axv:kw-is v-kw nil "continue")
                                (return))))))
-                     (axv:ax-map-of "id" (axv:make-ax-str (getf compiled :id))
-                                    "kind" (getf compiled :kind)
-                                    "declaration-digest" (axv:make-ax-str d-dig)
-                                    "z3-version" (if norm-ver (axv:make-ax-str norm-ver) axv:+nil+)
-                                    "verdict" (axv:ax-map-get-kw final-cls "verdict")
-                                    "reason" (axv:ax-map-get-kw final-cls "reason")
-                                    "exit-code" (axv:ax-map-get-kw final-cls "exit-code")
-                                    "model" (axv:ax-map-get-kw final-cls "model")
-                                    "script-digests" sd-map
-                                    "phases" (axv:seq->ax-vec (nreverse phase-reports))))))
+                     (attach-decl-completeness-fields
+                      (axv:ax-map-of "id" (axv:make-ax-str (getf compiled :id))
+                                     "kind" (getf compiled :kind)
+                                     "declaration-digest" (axv:make-ax-str d-dig)
+                                     "z3-version" (if norm-ver (axv:make-ax-str norm-ver) axv:+nil+)
+                                     "verdict" (axv:ax-map-get-kw final-cls "verdict")
+                                     "reason" (axv:ax-map-get-kw final-cls "reason")
+                                     "exit-code" (axv:ax-map-get-kw final-cls "exit-code")
+                                     "model" (axv:ax-map-get-kw final-cls "model")
+                                     "script-digests" sd-map
+                                     "phases" (axv:seq->ax-vec (nreverse phase-reports)))
+                      compiled premise-witness))))
            (decl-reports (axv:seq->ax-vec decl-reports-list))
            (agg-verdict (aggregate-verdicts decl-reports-list))
            (agg-vstr (axv:kw-full-name agg-verdict))
@@ -2312,7 +2375,14 @@
                              (axv:invalid! "evidence :model must be a map or nil"
                                            (axv:ax-map-of "reason" (axv:kw "malformed-evidence"))))
                            mv)
-                         axv:+nil+)))
+                         axv:+nil+))
+           (ev-prem-wit (if (axv:ax-map-contains-kw? evidence "premise-witness")
+                            (let ((pwv (axv:ax-map-get-kw evidence "premise-witness")))
+                              (unless (or (axv:ax-nil-p pwv) (axv:ax-map-p pwv))
+                                (axv:invalid! "evidence :premise-witness must be a map or nil"
+                                              (axv:ax-map-of "reason" (axv:kw "malformed-evidence"))))
+                              pwv)
+                            axv:+nil+)))
       (unless (axv:digest-str-p dd-str)
         (axv:invalid! "Malformed :declaration-digest in proof evidence"
                       (axv:ax-map-of "reason" (axv:kw "malformed-evidence"))))
@@ -2346,10 +2416,20 @@
                            "exit-code" (axv:make-ax-int 3)
                            "z3-version" (axv:make-ax-str ev-ver)
                            "model" axv:+nil+)))
-        (axv:ax-map-of "verdict" (axv:kw v-str)
-                       "reason" (axv:kw (or ev-reason (default-evidence-reason v-str)))
-                       "exit-code" (axv:make-ax-int (verdict-exit-code v-str))
-                       "z3-version" (axv:make-ax-str ev-ver)
-                       "declaration-digest" (axv:make-ax-str expected-dd)
-                       "script-digests" expected-sd-map
-                       "model" ev-model)))))
+        (when (and (getf compiled :premise-witness-p)
+                   (string= v-str "allow")
+                   (not (axv:ax-map-p ev-prem-wit)))
+          (axv:invalid! "Proof evidence missing required :premise-witness map for :premise-witness? declaration"
+                        (axv:ax-map-of "reason" (axv:kw "missing-premise-witness"))))
+        (let ((out (axv:ax-map-of "verdict" (axv:kw v-str)
+                                  "reason" (axv:kw (or ev-reason (default-evidence-reason v-str)))
+                                  "exit-code" (axv:make-ax-int (verdict-exit-code v-str))
+                                  "z3-version" (axv:make-ax-str ev-ver)
+                                  "declaration-digest" (axv:make-ax-str expected-dd)
+                                  "script-digests" expected-sd-map
+                                  "model" ev-model)))
+          (when (or (getf compiled :premise-witness-p) (axv:ax-map-p ev-prem-wit))
+            (setf out (axv:ax-map-assoc-kw out "premise-witness" ev-prem-wit)))
+          (when (getf compiled :assumptions)
+            (setf out (axv:ax-map-assoc-kw out "assumptions" (getf compiled :assumptions))))
+          out)))))

@@ -50,3 +50,63 @@ Dogfooding [Spec 0019](../../specs/0019-lisp-project-dsl/requirements.md), all t
 ./scripts/axiom agent-gate --input examples/define-completeness/03-verified-target-allow.edn \
   --protocol claude-stop-hook --format json
 ```
+
+## Runnable Synthetic Completeness Example (`contracts/`)
+
+[`contracts/queue_gate.lisp`](contracts/queue_gate.lisp) is a self-contained, consumer-neutral Common Lisp completeness contract demonstrating every Spec 0020 capability together:
+
+- `defcompleteness` with declared `:states`, `:inputs`, `:outputs`, `:rejections`, and ordered `:effects` (12 total 5-tuple `performs` transitions).
+- Exhaustively proved model invariants (`rejections-preserve-state`, `rejections-have-no-effects`, and custom `defsystem-invariant` `"dequeued-writes-wal-and-dispatches"` with `:assumptions` and concrete `:premise-witness`).
+- Required (`must-run`) and forbidden (`must-not-run`) scenario checks verified statically for contradiction freedom.
+- An SMT formal proof suite combining `defproof-law` (`:assumptions` + live Z3 `:premise-witness? true`) and `defwitness` (rendered separately as `- **Premise witness**` vs `- **One possible case**`).
+- A bounded `:relation-table` observation (`depth-samples`, `cap = 2`) bound via declarative `:blob-bindings` and separated from formal/exhaustive checks in both JSON (`obligation/evidence-class`, `obligation/bounded?`) and Markdown (`## Formal proofs and exhaustive model checks` vs `## Bounded observations`).
+- Explicit system-level and harness-level `defexclusion` records pinned into `contract/digest`.
+
+[`contracts/probe.py`](contracts/probe.py) emits deterministic offline JSON candidate receipts (`model.json` and `samples.json`) for healthy and mutated candidates (`--broken-effect`, `--broken-rejection`, `--vacuous-rejections`, `--broken-bounded`).
+
+```sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# 1. Emit static Canonical v1 EDN and reviewer Markdown expansion
+./scripts/axiom-dsl-emit \
+  --input examples/define-completeness/contracts/queue_gate.lisp \
+  --format edn --output "$tmp/queue_gate.edn"
+
+./scripts/axiom-dsl-emit \
+  --input examples/define-completeness/contracts/queue_gate.lisp \
+  --format markdown > "$tmp/queue_gate-inspect.md"
+
+# 2. Generate healthy candidate receipts and evaluate (JSON + Markdown + agent-gate)
+python3 -I examples/define-completeness/contracts/probe.py --out-dir "$tmp/good"
+z3_bin="$(command -v z3)"
+z3_ver="$("$z3_bin" --version | awk '{print $3}')"
+
+./scripts/axiom evaluate --input "$tmp/queue_gate.edn" \
+  --blob "model=$tmp/good/model.json" \
+  --blob "samples=$tmp/good/samples.json" \
+  --z3 "$z3_bin" --require-z3-version "$z3_ver" \
+  --format json > "$tmp/decision.json"      # exit 0 (:allow)
+
+./scripts/axiom evaluate --input "$tmp/queue_gate.edn" \
+  --blob "model=$tmp/good/model.json" \
+  --blob "samples=$tmp/good/samples.json" \
+  --z3 "$z3_bin" --require-z3-version "$z3_ver" \
+  --format markdown > "$tmp/review.md"      # Formal proofs vs Bounded observations
+
+./scripts/axiom agent-gate --input "$tmp/queue_gate.edn" \
+  --blob "model=$tmp/good/model.json" \
+  --blob "samples=$tmp/good/samples.json" \
+  --z3 "$z3_bin" --require-z3-version "$z3_ver" \
+  --protocol claude-stop-hook --format json # exit 0 ("approve")
+
+# 3. Exercise mutated candidates (all exit 2, :deny)
+for flag in --broken-effect --broken-rejection --vacuous-rejections --broken-bounded; do
+  python3 -I examples/define-completeness/contracts/probe.py "$flag" --out-dir "$tmp/$flag"
+  ./scripts/axiom evaluate --input "$tmp/queue_gate.edn" \
+    --blob "model=$tmp/$flag/model.json" \
+    --blob "samples=$tmp/$flag/samples.json" \
+    --z3 "$z3_bin" --require-z3-version "$z3_ver" \
+    --format json || printf '%s -> exit %s (:deny expected)\n' "$flag" "$?"
+done
+```

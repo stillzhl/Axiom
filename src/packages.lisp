@@ -128,10 +128,12 @@
    #:ax-assoc #:ax-dissoc #:ax-merge #:ax-into #:ax-concat
    #:defspec #:deftask #:defobligation #:defgate #:defharness
    #:deffault-matrix #:lower-v1-scenario
-   #:defrelation #:defproof #:defwitness #:defmutant #:defformal-suite
+   #:defrelation #:defproof #:defproof-law #:defwitness #:defmutant #:defformal-suite
    #:defrule #:definvariant
-   #:responds #:rejects #:on-state #:must-run #:must-not-run
-   #:defsystem #:system-gate #:bound-system-gate #:history-gate #:refinement-gate
+   #:responds #:rejects #:performs #:on-state #:must-run #:must-not-run
+   #:defsystem #:defcompleteness #:defsystem-invariant
+   #:rejections-preserve-state #:rejections-have-no-effects #:defexclusion
+   #:system-gate #:bound-system-gate #:history-gate #:refinement-gate
    #:emit-edn #:emit-json #:contract-digest #:inspect-markdown))
 
 (defpackage #:axiom.dsl.user
