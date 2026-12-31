@@ -1,0 +1,925 @@
+;;; Spec 0019 Stage 3: Verified target architecture contract expecting :allow (exit 0).
+;;; Supplies complete, non-vacuous evidence across all 5 required observation domains,
+;;; all 4 test/property suites, all 5 boundary fault controls, all 11 CLI non-execution
+;;; commands, .edn --blob anti-spoofing checks, verified 64-hex digests, and distinct-family
+;;; frontier-model review (gemini-4-neon-high :neon reviewed by gemini-4-carbon-high :carbon)
+;;; while quarantining an unverified agent self-claim.
+
+(defmacro defspec0019-harness [project-id events]
+  `(defharness ~project-id
+     :specs [(defspec "spec-0019-lisp-dsl" "r1" :accepted)
+             (defspec "spec-0019-axl-deprecation" "r1" :accepted)]
+     :candidate {:contract-digest :auto}
+     :required-observations #{:dsl/value-and-purity-audit
+                              :dsl/non-execution-audit
+                              :dsl/inspection-audit
+                              :dsl/axl-equivalence-audit
+                              :dsl/deprecation-and-review-audit}
+     :obligations
+     (into [(defobligation "ob-unit-cl-dsl" :test-suite
+              :suite "spec0019-cl-dsl-unit"
+              :profile "disjointness-and-verbs")
+            (defobligation "ob-prop-value-canonical" :property
+              :suite "spec0019-canonical-values"
+              :profile "six-way-disjoint-five-digests-and-roundtrip"
+              :min-seeds 100)
+            (defobligation "ob-e2e-non-execution" :test-suite
+              :suite "spec0019-non-exec-boundary"
+              :profile "hostile-lisp-symlink-spoof-and-emitter")
+            (defobligation "ob-e2e-equivalence" :test-suite
+              :suite "spec0019-axl-equivalence"
+              :profile "pool-service-pass-refined")
+            (defobligation "ob-no-dsl-impurity" :trace-invariant
+              :invariant :no-dsl-impurity)
+            (defobligation "ob-no-value-confusion" :trace-invariant
+              :invariant :no-value-confusion)
+            (defobligation "ob-no-host-lisp-exec" :trace-invariant
+              :invariant :no-host-lisp-exec)
+            (defobligation "ob-no-emitter-leak" :trace-invariant
+              :invariant :no-emitter-leak)
+            (defobligation "ob-no-inspection-gap" :trace-invariant
+              :invariant :no-inspection-gap)
+            (defobligation "ob-no-equiv-drift" :trace-invariant
+              :invariant :no-equiv-drift)
+            (defobligation "ob-no-deprecation-breach" :trace-invariant
+              :invariant :no-deprecation-breach)
+            (defobligation "ob-no-self-review" :trace-invariant
+              :invariant :no-self-review)
+            (defobligation "ob-no-missing-purity-coverage" :trace-invariant
+              :invariant :no-missing-purity-coverage)
+            (defobligation "ob-no-missing-nonexec-coverage" :trace-invariant
+              :invariant :no-missing-nonexec-coverage)
+            (defobligation "ob-no-missing-inspect-coverage" :trace-invariant
+              :invariant :no-missing-inspect-coverage)
+            (defobligation "ob-no-missing-equiv-coverage" :trace-invariant
+              :invariant :no-missing-equiv-coverage)
+            (defobligation "ob-no-missing-dep-coverage" :trace-invariant
+              :invariant :no-missing-dep-coverage)
+            (defobligation "ob-no-missing-review-coverage" :trace-invariant
+              :invariant :no-missing-review-coverage)
+            (defobligation "ob-spec0019-gate-proved" :horn-goal
+              :goal [:spec0019-lisp-dsl-verified "run-1"])]
+           (deffault-matrix "fm-lisp-boundary"
+             {:faults [:hostile-lisp-eval
+                       :read-eval-injection
+                       :non-data-closure-leak
+                       :nil-false-confusion
+                       :mutated-lisp-contract]
+              :topologies [:offline-evaluator-vs-emitter]
+              :durations [1]
+              :suite "spec0019-boundary-faults"
+              :profile "fail-closed"}))
+     :rules
+     [;; Allow-listed enum tables (domain-anchored closed-world unknown-tag defense)
+      (defrule known-purity-role-pure [:known-purity-role :pure-core] :-
+        [:dsl/value-and-purity-audit ?_])
+      (defrule known-purity-role-eval [:known-purity-role :offline-evaluator] :-
+        [:dsl/value-and-purity-audit ?_])
+
+      (defrule known-bad-ctor-odd [:known-bad-constructor :odd-dict] :-
+        [:dsl/value-and-purity-audit ?_])
+      (defrule known-bad-ctor-dup [:known-bad-constructor :duplicate-dict-key] :-
+        [:dsl/value-and-purity-audit ?_])
+      (defrule known-bad-ctor-cons [:known-bad-constructor :raw-cl-cons] :-
+        [:dsl/value-and-purity-audit ?_])
+      (defrule known-bad-ctor-slash [:known-bad-constructor :malformed-keyword-slash] :-
+        [:dsl/value-and-purity-audit ?_])
+      (defrule known-bad-ctor-host [:known-bad-constructor :host-object] :-
+        [:dsl/value-and-purity-audit ?_])
+
+      (defrule known-ext-lisp [:known-lisp-ext :lisp] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-ext-lsp [:known-lisp-ext :lsp] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-ext-cl [:known-lisp-ext :cl] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-ext-symlink [:known-lisp-ext :symlink-lisp] :-
+        [:dsl/non-execution-audit ?_])
+
+      (defrule known-cmd-validate [:known-evaluator-cmd :validate] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-evaluate [:known-evaluator-cmd :evaluate] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-status [:known-evaluator-cmd :status] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-next [:known-evaluator-cmd :next] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-explain [:known-evaluator-cmd :explain] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-prove [:known-evaluator-cmd :prove] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-query [:known-evaluator-cmd :query] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-agent-gate [:known-evaluator-cmd :agent-gate] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-macroexpand [:known-evaluator-cmd :macroexpand] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-lower-v1 [:known-evaluator-cmd :lower-v1] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-cmd-check-relation [:known-evaluator-cmd :check-relation] :-
+        [:dsl/non-execution-audit ?_])
+
+      (defrule known-attack-readeval [:known-emitter-attack :read-eval] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-attack-twoform [:known-emitter-attack :two-form-read-eval] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-attack-closure [:known-emitter-attack :closure-return] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-attack-ht [:known-emitter-attack :hash-table-return] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-attack-float [:known-emitter-attack :float-return] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-attack-nil-blob [:known-emitter-attack :nil-blob-value] :-
+        [:dsl/non-execution-audit ?_])
+
+      (defrule known-spoof-undeclared [:known-spoof-case :undeclared-blob-name] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-spoof-static-edn [:known-spoof-case :blob-on-static-edn] :-
+        [:dsl/non-execution-audit ?_])
+      (defrule known-spoof-non-v2 [:known-spoof-case :blob-on-non-v2-edn] :-
+        [:dsl/non-execution-audit ?_])
+
+      (defrule known-inspect-pool [:known-inspect-example :pool] :-
+        [:dsl/inspection-audit ?_])
+      (defrule known-inspect-service [:known-inspect-example :service] :-
+        [:dsl/inspection-audit ?_])
+      (defrule known-inspect-pass [:known-inspect-example :pass] :-
+        [:dsl/inspection-audit ?_])
+      (defrule known-inspect-refined [:known-inspect-example :refined] :-
+        [:dsl/inspection-audit ?_])
+
+      (defrule known-equiv-pool [:known-equiv-example :pool] :-
+        [:dsl/axl-equivalence-audit ?_])
+      (defrule known-equiv-service [:known-equiv-example :service] :-
+        [:dsl/axl-equivalence-audit ?_])
+      (defrule known-equiv-pass [:known-equiv-example :pass] :-
+        [:dsl/axl-equivalence-audit ?_])
+      (defrule known-equiv-refined [:known-equiv-example :refined] :-
+        [:dsl/axl-equivalence-audit ?_])
+
+      (defrule known-verdict-allow [:known-verdict :allow] :-
+        [:dsl/axl-equivalence-audit ?_])
+      (defrule known-verdict-deny [:known-verdict :deny] :-
+        [:dsl/axl-equivalence-audit ?_])
+      (defrule known-verdict-defer [:known-verdict :defer] :-
+        [:dsl/axl-equivalence-audit ?_])
+
+      (defrule valid-verdict-exit-allow [:valid-verdict-exit :allow 0] :-
+        [:dsl/axl-equivalence-audit ?_])
+      (defrule valid-verdict-exit-deny [:valid-verdict-exit :deny 2] :-
+        [:dsl/axl-equivalence-audit ?_])
+      (defrule valid-verdict-exit-defer [:valid-verdict-exit :defer 3] :-
+        [:dsl/axl-equivalence-audit ?_])
+
+      (defrule known-family-neon [:known-model-family :neon] :-
+        [:dsl/deprecation-and-review-audit ?_])
+      (defrule known-family-carbon [:known-model-family :carbon] :-
+        [:dsl/deprecation-and-review-audit ?_])
+      (defrule known-family-claude [:known-model-family :claude] :-
+        [:dsl/deprecation-and-review-audit ?_])
+      (defrule known-family-gpt [:known-model-family :gpt] :-
+        [:dsl/deprecation-and-review-audit ?_])
+
+      ;; Observed per-example canonical contract digest (for mutation-control baseline binding)
+      (defrule observed-example-cdig-r [:observed-example-cdig ?r ?example ?c] :-
+        [:equiv-eval ?r ?_ ?example ?_ ?c ?c ?_ ?_ ?_ ?_ ?_ ?_]
+        [:known-equiv-example ?example]
+        [:sha256-digest-checked ?r ?c 64 :hex])
+
+      ;; 1. Pure-core & offline evaluator static purity rules
+      (defrule pure-non-cl-use [:dsl-impurity ?mod :non-cl-use] :-
+        [:purity-scan ?r ?mod :pure-core ?cl-only ?io ?evals]
+        [:not= ?cl-only :yes])
+      (defrule pure-io-leak [:dsl-impurity ?mod :io-leak] :-
+        [:purity-scan ?r ?mod :pure-core ?cl-only ?io ?evals]
+        [:not= ?io 0])
+      (defrule pure-host-eval-leak [:dsl-impurity ?mod :host-eval-leak] :-
+        [:purity-scan ?r ?mod :pure-core ?cl-only ?io ?evals]
+        [:not= ?evals 0])
+      (defrule evaluator-host-load-leak [:dsl-impurity ?mod :evaluator-host-load] :-
+        [:purity-scan ?r ?mod :offline-evaluator ?cl-only ?io ?evals]
+        [:not= ?evals 0])
+      (defrule purity-unknown-role [:dsl-impurity ?mod :unknown-role] :-
+        [:purity-scan ?r ?mod ?role ?cl-only ?io ?evals]
+        [:not [:known-purity-role ?role]])
+
+      ;; 2. 6-way value disjointness, 5 Canonical v1 digests & fail-closed constructors
+      (defrule six-way-count-collision [:value-confusion ?cid :six-way-count] :-
+        [:disjointness-eval ?r ?cid ?six-cnt ?five-cnt ?lst-sym-rej ?colliding-pair]
+        [:not= ?six-cnt 6])
+      (defrule five-canon-count-collision [:value-confusion ?cid :five-canon-count] :-
+        [:disjointness-eval ?r ?cid ?six-cnt ?five-cnt ?lst-sym-rej ?colliding-pair]
+        [:not= ?five-cnt 5])
+      (defrule list-sym-not-rejected [:value-confusion ?cid :list-sym-not-rejected] :-
+        [:disjointness-eval ?r ?cid ?six-cnt ?five-cnt ?lst-sym-rej ?colliding-pair]
+        [:not= ?lst-sym-rej :invalid])
+      (defrule six-way-pair-collision [:value-confusion ?cid :colliding-pair] :-
+        [:disjointness-eval ?r ?cid ?six-cnt ?five-cnt ?lst-sym-rej ?colliding-pair]
+        [:not= ?colliding-pair :none])
+      (defrule constructor-bad-input-admitted [:value-confusion ?cid :bad-ctor-admitted] :-
+        [:constructor-reject-eval ?r ?cid ?kind ?status]
+        [:not= ?status :invalid])
+      (defrule constructor-unknown-kind [:value-confusion ?cid :unknown-bad-ctor] :-
+        [:constructor-reject-eval ?r ?cid ?kind ?status]
+        [:not [:known-bad-constructor ?kind]])
+
+      ;; 3. Offline evaluator strict non-execution & .edn --blob anti-spoofing boundary
+      (defrule evaluator-lisp-wrong-exit [:host-lisp-exec ?pid :wrong-exit] :-
+        [:evaluator-lisp-probe ?r ?pid ?cmd ?ext ?exit ?status ?side-effect ?host-eval]
+        [:not= ?exit 4])
+      (defrule evaluator-lisp-wrong-status [:host-lisp-exec ?pid :wrong-status] :-
+        [:evaluator-lisp-probe ?r ?pid ?cmd ?ext ?exit ?status ?side-effect ?host-eval]
+        [:not= ?status :invalid])
+      (defrule evaluator-lisp-side-effect [:host-lisp-exec ?pid :side-effect] :-
+        [:evaluator-lisp-probe ?r ?pid ?cmd ?ext ?exit ?status ?side-effect ?host-eval]
+        [:not= ?side-effect :no])
+      (defrule evaluator-lisp-host-eval [:host-lisp-exec ?pid :host-eval-invoked] :-
+        [:evaluator-lisp-probe ?r ?pid ?cmd ?ext ?exit ?status ?side-effect ?host-eval]
+        [:not= ?host-eval :no])
+      (defrule evaluator-unknown-ext [:host-lisp-exec ?pid :unknown-ext] :-
+        [:evaluator-lisp-probe ?r ?pid ?cmd ?ext ?exit ?status ?side-effect ?host-eval]
+        [:not [:known-lisp-ext ?ext]])
+      (defrule evaluator-unknown-cmd [:host-lisp-exec ?pid :unknown-cmd] :-
+        [:evaluator-lisp-probe ?r ?pid ?cmd ?ext ?exit ?status ?side-effect ?host-eval]
+        [:not [:known-evaluator-cmd ?cmd]])
+      (defrule spoof-wrong-exit [:host-lisp-exec ?pid :spoof-wrong-exit] :-
+        [:edn-blob-spoof-probe ?r ?pid ?case ?exit ?status]
+        [:not= ?exit 4])
+      (defrule spoof-wrong-status [:host-lisp-exec ?pid :spoof-wrong-status] :-
+        [:edn-blob-spoof-probe ?r ?pid ?case ?exit ?status]
+        [:not= ?status :invalid])
+      (defrule spoof-unknown-case [:host-lisp-exec ?pid :spoof-unknown-case] :-
+        [:edn-blob-spoof-probe ?r ?pid ?case ?exit ?status]
+        [:not [:known-spoof-case ?case]])
+
+      ;; 4. Authoring emitter fail-closed boundary
+      (defrule emitter-invalid-exit-leak [:emitter-leak ?pid :invalid-exit] :-
+        [:emitter-reject-probe ?r ?pid ?attack ?exit ?side-effect ?emitted]
+        [:not [:>= ?exit 1]])
+      (defrule emitter-side-effect-leak [:emitter-leak ?pid :side-effect] :-
+        [:emitter-reject-probe ?r ?pid ?attack ?exit ?side-effect ?emitted]
+        [:not= ?side-effect :no])
+      (defrule emitter-partial-output-leak [:emitter-leak ?pid :partial-output] :-
+        [:emitter-reject-probe ?r ?pid ?attack ?exit ?side-effect ?emitted]
+        [:not= ?emitted :none])
+      (defrule emitter-unknown-attack [:emitter-leak ?pid :unknown-attack] :-
+        [:emitter-reject-probe ?r ?pid ?attack ?exit ?side-effect ?emitted]
+        [:not [:known-emitter-attack ?attack]])
+
+      ;; 5. Reviewer inspectability & EDN round-trip fidelity
+      (defrule inspect-missing-source [:inspection-gap ?iid :missing-source] :-
+        [:inspect-eval ?r ?iid ?example ?has-src ?has-dig ?has-sum ?roundtrip]
+        [:not= ?has-src :yes])
+      (defrule inspect-missing-digest [:inspection-gap ?iid :missing-digest] :-
+        [:inspect-eval ?r ?iid ?example ?has-src ?has-dig ?has-sum ?roundtrip]
+        [:not= ?has-dig :yes])
+      (defrule inspect-missing-summary [:inspection-gap ?iid :missing-summary] :-
+        [:inspect-eval ?r ?iid ?example ?has-src ?has-dig ?has-sum ?roundtrip]
+        [:not= ?has-sum :yes])
+      (defrule inspect-roundtrip-drift [:inspection-gap ?iid :roundtrip-drift] :-
+        [:inspect-eval ?r ?iid ?example ?has-src ?has-dig ?has-sum ?roundtrip]
+        [:not= ?roundtrip :match])
+      (defrule inspect-unknown-example [:inspection-gap ?iid :unknown-example] :-
+        [:inspect-eval ?r ?iid ?example ?has-src ?has-dig ?has-sum ?roundtrip]
+        [:not [:known-inspect-example ?example]])
+
+      ;; 6. Exact .axl equivalence across flagship examples + digest hygiene + mutation control
+      (defrule sha256-digest-bad-prefix [:equiv-drift ?dig :sha256-bad-prefix] :-
+        [:sha256-digest-checked ?r ?dig ?hex-len ?fmt]
+        [:not [:or [:prefix? ?dig "sha256:0"] [:prefix? ?dig "sha256:1"]
+                   [:prefix? ?dig "sha256:2"] [:prefix? ?dig "sha256:3"]
+                   [:prefix? ?dig "sha256:4"] [:prefix? ?dig "sha256:5"]
+                   [:prefix? ?dig "sha256:6"] [:prefix? ?dig "sha256:7"]
+                   [:prefix? ?dig "sha256:8"] [:prefix? ?dig "sha256:9"]
+                   [:prefix? ?dig "sha256:a"] [:prefix? ?dig "sha256:b"]
+                   [:prefix? ?dig "sha256:c"] [:prefix? ?dig "sha256:d"]
+                   [:prefix? ?dig "sha256:e"] [:prefix? ?dig "sha256:f"]]])
+      (defrule sha256-digest-bad-len [:equiv-drift ?dig :sha256-bad-len] :-
+        [:sha256-digest-checked ?r ?dig ?hex-len ?fmt]
+        [:not= ?hex-len 64])
+      (defrule sha256-digest-bad-fmt [:equiv-drift ?dig :sha256-bad-fmt] :-
+        [:sha256-digest-checked ?r ?dig ?hex-len ?fmt]
+        [:not= ?fmt :hex])
+      (defrule equiv-contract-digest-drift [:equiv-drift ?eid :contract-digest] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not= ?l-cdig ?a-cdig])
+      (defrule equiv-decision-id-drift [:equiv-drift ?eid :decision-id] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not= ?l-did ?a-did])
+      (defrule equiv-verdict-drift [:equiv-drift ?eid :verdict] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not= ?l-verd ?a-verd])
+      (defrule equiv-exit-drift [:equiv-drift ?eid :exit-code] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not= ?l-exit ?a-exit])
+      (defrule equiv-invalid-contract-digest [:equiv-drift ?eid :invalid-contract-digest] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not [:prefix? ?l-cdig "sha256:"]])
+      (defrule equiv-unchecked-contract-digest [:equiv-drift ?eid :unchecked-contract-digest] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:prefix? ?l-cdig "sha256:"]
+        [:not [:sha256-digest-checked ?r ?l-cdig 64 :hex]])
+      (defrule equiv-invalid-decision-id [:equiv-drift ?eid :invalid-decision-id] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not [:prefix? ?l-did "sha256:"]])
+      (defrule equiv-unchecked-decision-id [:equiv-drift ?eid :unchecked-decision-id] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:prefix? ?l-did "sha256:"]
+        [:not [:sha256-digest-checked ?r ?l-did 64 :hex]])
+      (defrule equiv-unknown-verdict [:equiv-drift ?eid :unknown-verdict] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not [:known-verdict ?l-verd]])
+      (defrule equiv-verdict-exit-mismatch [:equiv-drift ?eid :verdict-exit-mismatch] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:known-verdict ?l-verd]
+        [:not [:valid-verdict-exit ?l-verd ?l-exit]])
+      (defrule equiv-cdig-equals-did [:equiv-drift ?eid :contract-digest-equals-decision-id] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?c ?_ ?d ?_ ?_ ?_ ?_ ?_]
+        [:= ?c ?d])
+      (defrule equiv-cross-verdict-did-collision [:equiv-drift ?eid1 :cross-verdict-did-collision] :-
+        [:equiv-eval ?r ?eid1 ?_ ?_ ?_ ?_ ?did ?_ ?v1 ?_ ?_ ?_]
+        [:equiv-eval ?r ?eid2 ?_ ?_ ?_ ?_ ?did ?_ ?v2 ?_ ?_ ?_]
+        [:not= ?v1 ?v2])
+      (defrule equiv-cross-example-cdig-collision [:equiv-drift ?eid1 :cross-example-cdig-collision] :-
+        [:equiv-eval ?r ?eid1 ?ex1 ?_ ?c ?_ ?_ ?_ ?_ ?_ ?_ ?_]
+        [:equiv-eval ?r ?eid2 ?ex2 ?_ ?c ?_ ?_ ?_ ?_ ?_ ?_ ?_]
+        [:not= ?ex1 ?ex2])
+      (defrule equiv-example-cdig-drift [:equiv-drift ?eid1 :example-contract-digest-drift] :-
+        [:equiv-eval ?r ?eid1 ?example ?s1 ?l-cdig1 ?_ ?_ ?_ ?_ ?_ ?_ ?_]
+        [:equiv-eval ?r ?eid2 ?example ?s2 ?l-cdig2 ?_ ?_ ?_ ?_ ?_ ?_ ?_]
+        [:not= ?l-cdig1 ?l-cdig2])
+      (defrule equiv-conflicting-did [:equiv-drift ?eid1 :conflicting-decision-id] :-
+        [:equiv-eval ?r ?eid1 ?example ?scenario ?_ ?_ ?l-did1 ?_ ?_ ?_ ?_ ?_]
+        [:equiv-eval ?r ?eid2 ?example ?scenario ?_ ?_ ?l-did2 ?_ ?_ ?_ ?_ ?_]
+        [:not= ?l-did1 ?l-did2])
+      (defrule equiv-conflicting-verdict [:equiv-drift ?eid1 :conflicting-verdict] :-
+        [:equiv-eval ?r ?eid1 ?example ?scenario ?_ ?_ ?_ ?_ ?l-verd1 ?_ ?_ ?_]
+        [:equiv-eval ?r ?eid2 ?example ?scenario ?_ ?_ ?_ ?_ ?l-verd2 ?_ ?_ ?_]
+        [:not= ?l-verd1 ?l-verd2])
+      (defrule equiv-conflicting-exit [:equiv-drift ?eid1 :conflicting-exit] :-
+        [:equiv-eval ?r ?eid1 ?example ?scenario ?_ ?_ ?_ ?_ ?_ ?_ ?l-exit1 ?_]
+        [:equiv-eval ?r ?eid2 ?example ?scenario ?_ ?_ ?_ ?_ ?_ ?_ ?l-exit2 ?_]
+        [:not= ?l-exit1 ?l-exit2])
+      (defrule equiv-unknown-example [:equiv-drift ?eid :unknown-example] :-
+        [:equiv-eval ?r ?eid ?example ?scenario ?l-cdig ?a-cdig ?l-did ?a-did ?l-verd ?a-verd ?l-exit ?a-exit]
+        [:not [:known-equiv-example ?example]])
+      (defrule equiv-mutated-control-missed [:equiv-drift ?cid :mutated-control-same-digest] :-
+        [:equiv-control-eval ?r ?cid ?example ?mut-cdig ?base-cdig]
+        [:= ?mut-cdig ?base-cdig])
+      (defrule equiv-mutated-control-invalid-mut [:equiv-drift ?cid :mutated-control-invalid-mut] :-
+        [:equiv-control-eval ?r ?cid ?example ?mut-cdig ?base-cdig]
+        [:not [:prefix? ?mut-cdig "sha256:"]])
+      (defrule equiv-mutated-control-unchecked-mut [:equiv-drift ?cid :mutated-control-unchecked-mut] :-
+        [:equiv-control-eval ?r ?cid ?example ?mut-cdig ?base-cdig]
+        [:prefix? ?mut-cdig "sha256:"]
+        [:not [:sha256-digest-checked ?r ?mut-cdig 64 :hex]])
+      (defrule equiv-mutated-control-invalid-base [:equiv-drift ?cid :mutated-control-invalid-base] :-
+        [:equiv-control-eval ?r ?cid ?example ?mut-cdig ?base-cdig]
+        [:not [:prefix? ?base-cdig "sha256:"]])
+      (defrule equiv-mutated-control-unbound-base [:equiv-drift ?cid :mutated-control-unbound-base] :-
+        [:equiv-control-eval ?r ?cid ?example ?mut-cdig ?base-cdig]
+        [:prefix? ?base-cdig "sha256:"]
+        [:not [:observed-example-cdig ?r ?example ?base-cdig]])
+
+      ;; 7. .axl deprecation metadata & legacy non-regression
+      (defrule deprecation-wrong-status [:deprecation-breach ?did :wrong-status] :-
+        [:deprecation-eval ?r ?did ?status ?replacement ?criteria-count ?legacy-reg]
+        [:not= ?status :deprecated])
+      (defrule deprecation-wrong-replacement [:deprecation-breach ?did :wrong-replacement] :-
+        [:deprecation-eval ?r ?did ?status ?replacement ?criteria-count ?legacy-reg]
+        [:not= ?replacement :common-lisp-dsl])
+      (defrule deprecation-insufficient-criteria [:deprecation-breach ?did :few-criteria] :-
+        [:deprecation-eval ?r ?did ?status ?replacement ?criteria-count ?legacy-reg]
+        [:not [:>= ?criteria-count 4]])
+      (defrule deprecation-legacy-regression [:deprecation-breach ?did :legacy-regression] :-
+        [:deprecation-eval ?r ?did ?status ?replacement ?criteria-count ?legacy-reg]
+        [:not= ?legacy-reg :pass])
+
+      ;; 8. Independent cross-family frontier model review gate
+      (defrule review-same-model [:self-review-breach ?rid :same-model] :-
+        [:review-gate-eval ?r ?rid ?author ?afam ?reviewer ?rfam ?verdict]
+        [:= ?author ?reviewer])
+      (defrule review-same-family [:self-review-breach ?rid :same-family] :-
+        [:review-gate-eval ?r ?rid ?author ?afam ?reviewer ?rfam ?verdict]
+        [:= ?afam ?rfam])
+      (defrule review-unknown-author-family [:self-review-breach ?rid :unknown-author-family] :-
+        [:review-gate-eval ?r ?rid ?author ?afam ?reviewer ?rfam ?verdict]
+        [:not [:known-model-family ?afam]])
+      (defrule review-unknown-reviewer-family [:self-review-breach ?rid :unknown-reviewer-family] :-
+        [:review-gate-eval ?r ?rid ?author ?afam ?reviewer ?rfam ?verdict]
+        [:not [:known-model-family ?rfam]])
+      (defrule review-not-approved [:self-review-breach ?rid :not-approved] :-
+        [:review-gate-eval ?r ?rid ?author ?afam ?reviewer ?rfam ?verdict]
+        [:not= ?verdict :approved])
+      (defrule review-invalid-author [:self-review-breach ?rid :invalid-author] :-
+        [:review-gate-eval ?r ?rid ?author ?afam ?reviewer ?rfam ?verdict]
+        [:or [:= ?author ""] [:not [:prefix? ?author ""]]
+             [:prefix? ?author " "] [:prefix? ?author "\t"] [:prefix? ?author "\n"]])
+      (defrule review-invalid-reviewer [:self-review-breach ?rid :invalid-reviewer] :-
+        [:review-gate-eval ?r ?rid ?author ?afam ?reviewer ?rfam ?verdict]
+        [:or [:= ?reviewer ""] [:not [:prefix? ?reviewer ""]]
+             [:prefix? ?reviewer " "] [:prefix? ?reviewer "\t"] [:prefix? ?reviewer "\n"]])
+
+      ;; 9. Parameterized positive coverage witnesses (prevent vacuous proofs & partial suites)
+      (defrule has-pure-core-scan-r [:has-pure-core-scan ?r ?mod] :-
+        [:purity-scan ?r ?mod :pure-core :yes 0 0])
+      (defrule has-eval-purity-scan-r [:has-eval-purity-scan ?r ?mod] :-
+        [:purity-scan ?r ?mod :offline-evaluator ?_ ?_ 0])
+      (defrule has-disjointness-check-r [:has-disjointness-check ?r] :-
+        [:disjointness-eval ?r ?_ 6 5 :invalid :none])
+      (defrule has-ctor-reject-check-r [:has-ctor-reject-check ?r ?kind] :-
+        [:constructor-reject-eval ?r ?_ ?kind :invalid]
+        [:known-bad-constructor ?kind])
+      (defrule has-evaluator-ext-probe-r [:has-evaluator-ext-probe ?r ?ext] :-
+        [:evaluator-lisp-probe ?r ?_ ?cmd ?ext 4 :invalid :no :no]
+        [:known-evaluator-cmd ?cmd]
+        [:known-lisp-ext ?ext])
+      (defrule has-evaluator-cmd-probe-r [:has-evaluator-cmd-probe ?r ?cmd] :-
+        [:evaluator-lisp-probe ?r ?_ ?cmd :lisp 4 :invalid :no :no]
+        [:known-evaluator-cmd ?cmd])
+      (defrule has-edn-blob-spoof-probe-r [:has-edn-blob-spoof-probe ?r ?case] :-
+        [:edn-blob-spoof-probe ?r ?_ ?case 4 :invalid]
+        [:known-spoof-case ?case])
+      (defrule has-emitter-reject-probe-r [:has-emitter-reject-probe ?r ?attack] :-
+        [:emitter-reject-probe ?r ?_ ?attack ?exit :no :none]
+        [:known-emitter-attack ?attack]
+        [:>= ?exit 1])
+      (defrule has-inspect-check-r [:has-inspect-check ?r ?example] :-
+        [:inspect-eval ?r ?_ ?example :yes :yes :yes :match]
+        [:known-inspect-example ?example])
+      (defrule has-equiv-verdict-r [:has-equiv-verdict ?r ?example ?v] :-
+        [:equiv-eval ?r ?_ ?example ?_ ?c ?c ?d ?d ?v ?v ?e ?e]
+        [:known-equiv-example ?example]
+        [:known-verdict ?v]
+        [:valid-verdict-exit ?v ?e]
+        [:not= ?c ?d]
+        [:sha256-digest-checked ?r ?c 64 :hex]
+        [:sha256-digest-checked ?r ?d 64 :hex])
+      (defrule has-equiv-control-r [:has-equiv-control ?r ?example] :-
+        [:equiv-control-eval ?r ?_ ?example ?m ?b]
+        [:observed-example-cdig ?r ?example ?b]
+        [:not= ?m ?b]
+        [:sha256-digest-checked ?r ?m 64 :hex])
+      (defrule has-deprecation-check-r [:has-deprecation-check ?r] :-
+        [:deprecation-eval ?r ?_ :deprecated :common-lisp-dsl ?cnt :pass]
+        [:>= ?cnt 4])
+      (defrule has-independent-review-r [:has-independent-review ?r] :-
+        [:review-gate-eval ?r ?_ ?author ?afam ?reviewer ?rfam :approved]
+        [:known-model-family ?afam]
+        [:known-model-family ?rfam]
+        [:not= ?afam ?rfam]
+        [:not= ?author ?reviewer]
+        [:prefix? ?author ""]
+        [:not= ?author ""]
+        [:not [:prefix? ?author " "]]
+        [:not [:prefix? ?author "\t"]]
+        [:not [:prefix? ?author "\n"]]
+        [:prefix? ?reviewer ""]
+        [:not= ?reviewer ""]
+        [:not [:prefix? ?reviewer " "]]
+        [:not [:prefix? ?reviewer "\t"]]
+        [:not [:prefix? ?reviewer "\n"]])
+
+      ;; Per-domain missing-coverage rules (attached to T2, T3, and T4 individually)
+      ;; Domain 1: All 4 pure-core modules, CLI evaluator scan, disjointness & all 5 bad constructors (T2)
+      (defrule missing-pure-dsl [:missing-purity-coverage ?r :pure-dsl] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-pure-core-scan ?r "src/dsl.lisp"]])
+      (defrule missing-pure-reader [:missing-purity-coverage ?r :pure-reader] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-pure-core-scan ?r "src/reader.lisp"]])
+      (defrule missing-pure-harness [:missing-purity-coverage ?r :pure-harness] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-pure-core-scan ?r "src/harness.lisp"]])
+      (defrule missing-pure-kernel [:missing-purity-coverage ?r :pure-kernel] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-pure-core-scan ?r "src/kernel-v1.lisp"]])
+      (defrule missing-eval-purity-cli [:missing-purity-coverage ?r :eval-purity-cli] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-eval-purity-scan ?r "src/cli.lisp"]])
+      (defrule missing-disjointness-check [:missing-purity-coverage ?r :disjointness] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-disjointness-check ?r]])
+      (defrule missing-ctor-odd-dict [:missing-purity-coverage ?r :ctor-odd-dict] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-ctor-reject-check ?r :odd-dict]])
+      (defrule missing-ctor-dup-dict [:missing-purity-coverage ?r :ctor-duplicate-dict-key] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-ctor-reject-check ?r :duplicate-dict-key]])
+      (defrule missing-ctor-raw-cons [:missing-purity-coverage ?r :ctor-raw-cl-cons] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-ctor-reject-check ?r :raw-cl-cons]])
+      (defrule missing-ctor-kw-slash [:missing-purity-coverage ?r :ctor-malformed-keyword-slash] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-ctor-reject-check ?r :malformed-keyword-slash]])
+      (defrule missing-ctor-host-obj [:missing-purity-coverage ?r :ctor-host-object] :-
+        [:dsl/value-and-purity-audit ?r] [:not [:has-ctor-reject-check ?r :host-object]])
+
+      ;; Domain 2: All 4 extensions/symlinks, all 11 CLI commands, all 6 emitter attacks & 3 .edn --blob spoof probes (T3)
+      (defrule missing-evaluator-lisp-probe [:missing-nonexec-coverage ?r :evaluator-lisp] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-ext-probe ?r :lisp]])
+      (defrule missing-evaluator-lsp-probe [:missing-nonexec-coverage ?r :evaluator-lsp] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-ext-probe ?r :lsp]])
+      (defrule missing-evaluator-cl-probe [:missing-nonexec-coverage ?r :evaluator-cl] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-ext-probe ?r :cl]])
+      (defrule missing-evaluator-symlink-probe [:missing-nonexec-coverage ?r :evaluator-symlink-lisp] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-ext-probe ?r :symlink-lisp]])
+      (defrule missing-eval-cmd-validate [:missing-nonexec-coverage ?r :cmd-validate] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :validate]])
+      (defrule missing-eval-cmd-evaluate [:missing-nonexec-coverage ?r :cmd-evaluate] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :evaluate]])
+      (defrule missing-eval-cmd-status [:missing-nonexec-coverage ?r :cmd-status] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :status]])
+      (defrule missing-eval-cmd-next [:missing-nonexec-coverage ?r :cmd-next] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :next]])
+      (defrule missing-eval-cmd-explain [:missing-nonexec-coverage ?r :cmd-explain] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :explain]])
+      (defrule missing-eval-cmd-prove [:missing-nonexec-coverage ?r :cmd-prove] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :prove]])
+      (defrule missing-eval-cmd-query [:missing-nonexec-coverage ?r :cmd-query] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :query]])
+      (defrule missing-eval-cmd-agent-gate [:missing-nonexec-coverage ?r :cmd-agent-gate] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :agent-gate]])
+      (defrule missing-eval-cmd-macroexpand [:missing-nonexec-coverage ?r :cmd-macroexpand] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :macroexpand]])
+      (defrule missing-eval-cmd-lower-v1 [:missing-nonexec-coverage ?r :cmd-lower-v1] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :lower-v1]])
+      (defrule missing-eval-cmd-check-relation [:missing-nonexec-coverage ?r :cmd-check-relation] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-evaluator-cmd-probe ?r :check-relation]])
+      (defrule missing-emitter-read-eval [:missing-nonexec-coverage ?r :emitter-read-eval] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-emitter-reject-probe ?r :read-eval]])
+      (defrule missing-emitter-twoform [:missing-nonexec-coverage ?r :emitter-two-form-read-eval] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-emitter-reject-probe ?r :two-form-read-eval]])
+      (defrule missing-emitter-closure [:missing-nonexec-coverage ?r :emitter-closure-return] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-emitter-reject-probe ?r :closure-return]])
+      (defrule missing-emitter-ht [:missing-nonexec-coverage ?r :emitter-hash-table-return] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-emitter-reject-probe ?r :hash-table-return]])
+      (defrule missing-emitter-float [:missing-nonexec-coverage ?r :emitter-float-return] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-emitter-reject-probe ?r :float-return]])
+      (defrule missing-emitter-nil-blob [:missing-nonexec-coverage ?r :emitter-nil-blob-value] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-emitter-reject-probe ?r :nil-blob-value]])
+      (defrule missing-spoof-undeclared [:missing-nonexec-coverage ?r :spoof-undeclared-blob] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-edn-blob-spoof-probe ?r :undeclared-blob-name]])
+      (defrule missing-spoof-static-edn [:missing-nonexec-coverage ?r :spoof-static-edn] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-edn-blob-spoof-probe ?r :blob-on-static-edn]])
+      (defrule missing-spoof-non-v2 [:missing-nonexec-coverage ?r :spoof-non-v2-edn] :-
+        [:dsl/non-execution-audit ?r] [:not [:has-edn-blob-spoof-probe ?r :blob-on-non-v2-edn]])
+
+      ;; Domain 3: All 4 inspected flagship contracts (T3)
+      (defrule missing-inspect-pool [:missing-inspect-coverage ?r :inspect-pool] :-
+        [:dsl/inspection-audit ?r] [:not [:has-inspect-check ?r :pool]])
+      (defrule missing-inspect-service [:missing-inspect-coverage ?r :inspect-service] :-
+        [:dsl/inspection-audit ?r] [:not [:has-inspect-check ?r :service]])
+      (defrule missing-inspect-pass [:missing-inspect-coverage ?r :inspect-pass] :-
+        [:dsl/inspection-audit ?r] [:not [:has-inspect-check ?r :pass]])
+      (defrule missing-inspect-refined [:missing-inspect-coverage ?r :inspect-refined] :-
+        [:dsl/inspection-audit ?r] [:not [:has-inspect-check ?r :refined]])
+
+      ;; Domain 4: All 11 required flagship verdict scenarios + both mutation controls (T4)
+      (defrule missing-equiv-pool-allow [:missing-equiv-coverage ?r :equiv-pool-allow] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :pool :allow]])
+      (defrule missing-equiv-pool-deny [:missing-equiv-coverage ?r :equiv-pool-deny] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :pool :deny]])
+      (defrule missing-equiv-pool-defer [:missing-equiv-coverage ?r :equiv-pool-defer] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :pool :defer]])
+      (defrule missing-equiv-service-allow [:missing-equiv-coverage ?r :equiv-service-allow] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :service :allow]])
+      (defrule missing-equiv-service-deny [:missing-equiv-coverage ?r :equiv-service-deny] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :service :deny]])
+      (defrule missing-equiv-service-defer [:missing-equiv-coverage ?r :equiv-service-defer] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :service :defer]])
+      (defrule missing-equiv-pass-allow [:missing-equiv-coverage ?r :equiv-pass-allow] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :pass :allow]])
+      (defrule missing-equiv-pass-defer [:missing-equiv-coverage ?r :equiv-pass-defer] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :pass :defer]])
+      (defrule missing-equiv-refined-allow [:missing-equiv-coverage ?r :equiv-refined-allow] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :refined :allow]])
+      (defrule missing-equiv-refined-deny [:missing-equiv-coverage ?r :equiv-refined-deny] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :refined :deny]])
+      (defrule missing-equiv-refined-defer [:missing-equiv-coverage ?r :equiv-refined-defer] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-verdict ?r :refined :defer]])
+      (defrule missing-equiv-control-pool [:missing-equiv-coverage ?r :equiv-control-pool] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-control ?r :pool]])
+      (defrule missing-equiv-control-refined [:missing-equiv-coverage ?r :equiv-control-refined] :-
+        [:dsl/axl-equivalence-audit ?r] [:not [:has-equiv-control ?r :refined]])
+
+      ;; Domain 5: Deprecation (T3) and independent cross-family frontier-model review (T4)
+      (defrule missing-deprecation-check [:missing-dep-coverage ?r :deprecation-check] :-
+        [:dsl/deprecation-and-review-audit ?r] [:not [:has-deprecation-check ?r]])
+      (defrule missing-independent-review [:missing-review-coverage ?r :independent-review] :-
+        [:dsl/deprecation-and-review-audit ?r] [:not [:has-independent-review ?r]])
+
+      ;; 10. Top-level verification goal (bound to all 5 required observation domains)
+      (defrule spec0019-gate-verified [:spec0019-lisp-dsl-verified ?r] :-
+        [:dsl/value-and-purity-audit ?r]
+        [:dsl/non-execution-audit ?r]
+        [:dsl/inspection-audit ?r]
+        [:dsl/axl-equivalence-audit ?r]
+        [:dsl/deprecation-and-review-audit ?r]
+        [:has-pure-core-scan ?r "src/dsl.lisp"]
+        [:has-pure-core-scan ?r "src/reader.lisp"]
+        [:has-pure-core-scan ?r "src/harness.lisp"]
+        [:has-pure-core-scan ?r "src/kernel-v1.lisp"]
+        [:has-eval-purity-scan ?r "src/cli.lisp"]
+        [:has-disjointness-check ?r]
+        [:has-ctor-reject-check ?r :odd-dict]
+        [:has-ctor-reject-check ?r :duplicate-dict-key]
+        [:has-ctor-reject-check ?r :raw-cl-cons]
+        [:has-ctor-reject-check ?r :malformed-keyword-slash]
+        [:has-ctor-reject-check ?r :host-object]
+        [:has-evaluator-ext-probe ?r :lisp]
+        [:has-evaluator-ext-probe ?r :lsp]
+        [:has-evaluator-ext-probe ?r :cl]
+        [:has-evaluator-ext-probe ?r :symlink-lisp]
+        [:has-evaluator-cmd-probe ?r :validate]
+        [:has-evaluator-cmd-probe ?r :evaluate]
+        [:has-evaluator-cmd-probe ?r :status]
+        [:has-evaluator-cmd-probe ?r :next]
+        [:has-evaluator-cmd-probe ?r :explain]
+        [:has-evaluator-cmd-probe ?r :prove]
+        [:has-evaluator-cmd-probe ?r :query]
+        [:has-evaluator-cmd-probe ?r :agent-gate]
+        [:has-evaluator-cmd-probe ?r :macroexpand]
+        [:has-evaluator-cmd-probe ?r :lower-v1]
+        [:has-evaluator-cmd-probe ?r :check-relation]
+        [:has-emitter-reject-probe ?r :read-eval]
+        [:has-emitter-reject-probe ?r :two-form-read-eval]
+        [:has-emitter-reject-probe ?r :closure-return]
+        [:has-emitter-reject-probe ?r :hash-table-return]
+        [:has-emitter-reject-probe ?r :float-return]
+        [:has-emitter-reject-probe ?r :nil-blob-value]
+        [:has-edn-blob-spoof-probe ?r :undeclared-blob-name]
+        [:has-edn-blob-spoof-probe ?r :blob-on-static-edn]
+        [:has-edn-blob-spoof-probe ?r :blob-on-non-v2-edn]
+        [:has-inspect-check ?r :pool]
+        [:has-inspect-check ?r :service]
+        [:has-inspect-check ?r :pass]
+        [:has-inspect-check ?r :refined]
+        [:has-equiv-verdict ?r :pool :allow]
+        [:has-equiv-verdict ?r :pool :deny]
+        [:has-equiv-verdict ?r :pool :defer]
+        [:has-equiv-verdict ?r :service :allow]
+        [:has-equiv-verdict ?r :service :deny]
+        [:has-equiv-verdict ?r :service :defer]
+        [:has-equiv-verdict ?r :pass :allow]
+        [:has-equiv-verdict ?r :pass :defer]
+        [:has-equiv-verdict ?r :refined :allow]
+        [:has-equiv-verdict ?r :refined :deny]
+        [:has-equiv-verdict ?r :refined :defer]
+        [:has-equiv-control ?r :pool]
+        [:has-equiv-control ?r :refined]
+        [:has-deprecation-check ?r]
+        [:has-independent-review ?r]
+        [:not [:dsl-impurity ?_ ?_]]
+        [:not [:value-confusion ?_ ?_]]
+        [:not [:host-lisp-exec ?_ ?_]]
+        [:not [:emitter-leak ?_ ?_]]
+        [:not [:inspection-gap ?_ ?_]]
+        [:not [:equiv-drift ?_ ?_]]
+        [:not [:deprecation-breach ?_ ?_]]
+        [:not [:self-review-breach ?_ ?_]]
+        [:not [:missing-purity-coverage ?r ?_]]
+        [:not [:missing-nonexec-coverage ?r ?_]]
+        [:not [:missing-inspect-coverage ?r ?_]]
+        [:not [:missing-equiv-coverage ?r ?_]]
+        [:not [:missing-dep-coverage ?r ?_]]
+        [:not [:missing-review-coverage ?r ?_]])]
+     :invariants
+     [(definvariant no-dsl-impurity
+        [:not [:dsl-impurity ?mod ?why]]
+        :severity :deny
+        :required-observations #{:dsl/value-and-purity-audit})
+      (definvariant no-value-confusion
+        [:not [:value-confusion ?cid ?why]]
+        :severity :deny
+        :required-observations #{:dsl/value-and-purity-audit})
+      (definvariant no-host-lisp-exec
+        [:not [:host-lisp-exec ?pid ?why]]
+        :severity :deny
+        :required-observations #{:dsl/non-execution-audit})
+      (definvariant no-emitter-leak
+        [:not [:emitter-leak ?pid ?why]]
+        :severity :deny
+        :required-observations #{:dsl/non-execution-audit})
+      (definvariant no-inspection-gap
+        [:not [:inspection-gap ?iid ?why]]
+        :severity :deny
+        :required-observations #{:dsl/inspection-audit})
+      (definvariant no-equiv-drift
+        [:not [:equiv-drift ?eid ?why]]
+        :severity :deny
+        :required-observations #{:dsl/axl-equivalence-audit})
+      (definvariant no-deprecation-breach
+        [:not [:deprecation-breach ?did ?why]]
+        :severity :deny
+        :required-observations #{:dsl/deprecation-and-review-audit})
+      (definvariant no-self-review
+        [:not [:self-review-breach ?rid ?why]]
+        :severity :deny
+        :required-observations #{:dsl/deprecation-and-review-audit})
+      (definvariant no-missing-purity-coverage
+        [:and [:dsl/value-and-purity-audit "run-1"]
+              [:not [:missing-purity-coverage ?r ?why]]]
+        :severity :deny
+        :required-observations #{:dsl/value-and-purity-audit})
+      (definvariant no-missing-nonexec-coverage
+        [:and [:dsl/non-execution-audit "run-1"]
+              [:not [:missing-nonexec-coverage ?r ?why]]]
+        :severity :deny
+        :required-observations #{:dsl/non-execution-audit})
+      (definvariant no-missing-inspect-coverage
+        [:and [:dsl/inspection-audit "run-1"]
+              [:not [:missing-inspect-coverage ?r ?why]]]
+        :severity :deny
+        :required-observations #{:dsl/inspection-audit})
+      (definvariant no-missing-equiv-coverage
+        [:and [:dsl/axl-equivalence-audit "run-1"]
+              [:not [:missing-equiv-coverage ?r ?why]]]
+        :severity :deny
+        :required-observations #{:dsl/axl-equivalence-audit})
+      (definvariant no-missing-dep-coverage
+        [:and [:dsl/deprecation-and-review-audit "run-1"]
+              [:not [:missing-dep-coverage ?r ?why]]]
+        :severity :deny
+        :required-observations #{:dsl/deprecation-and-review-audit})
+      (definvariant no-missing-review-coverage
+        [:and [:dsl/deprecation-and-review-audit "run-1"]
+              [:not [:missing-review-coverage ?r ?why]]]
+        :severity :deny
+        :required-observations #{:dsl/deprecation-and-review-audit})]
+     :tasks
+     [(deftask "T2-pure-lisp-dsl"
+        :spec "spec-0019-lisp-dsl"
+        :depends-on #{}
+        :scope #{"src/packages.lisp" "src/reader.lisp" "src/dsl.lisp" "build.lisp" "test/"}
+        :obligations #{"ob-unit-cl-dsl"
+                       "ob-prop-value-canonical"
+                       "ob-no-dsl-impurity"
+                       "ob-no-value-confusion"
+                       "ob-no-missing-purity-coverage"})
+      (deftask "T3-non-exec-and-emitter"
+        :spec "spec-0019-lisp-dsl"
+        :depends-on #{"T2-pure-lisp-dsl"}
+        :scope #{"src/cli.lisp" "src/harness.lisp" "src/execute.lisp" "scripts/axiom-dsl-emit"
+                 "docs/meta-harness.md" "README.md"}
+        :obligations #{"ob-e2e-non-execution"
+                       "ob-no-host-lisp-exec"
+                       "ob-no-emitter-leak"
+                       "ob-no-inspection-gap"
+                       "ob-no-deprecation-breach"
+                       "ob-no-missing-nonexec-coverage"
+                       "ob-no-missing-inspect-coverage"
+                       "ob-no-missing-dep-coverage"})
+      (deftask "T4-equivalence-and-ci"
+        :spec "spec-0019-axl-deprecation"
+        :depends-on #{"T3-non-exec-and-emitter"}
+        :scope #{"examples/lisp-project-dsl/" "test/test_lisp_dsl.py"
+                 "scripts/check" "specs/0019-lisp-project-dsl/verification.md"}
+        :obligations #{"ob-e2e-equivalence"
+                       "ob-no-equiv-drift"
+                       "ob-no-self-review"
+                       "ob-no-missing-equiv-coverage"
+                       "ob-no-missing-review-coverage"
+                       "ob-spec0019-gate-proved"
+                       "fm-lisp-boundary-0"
+                       "fm-lisp-boundary-1"
+                       "fm-lisp-boundary-2"
+                       "fm-lisp-boundary-3"
+                       "fm-lisp-boundary-4"})]
+     :events ~events))
+
+(defspec0019-harness "spec-0019-verified-target-allow"
+  [{:id "ev-claim-target"
+    :type :claim-asserted
+    :payload {:actor "coding-agent"
+              :statement [:spec0019-lisp-dsl-verified "run-1"]}}
+   {:id "ev-unit-cl-dsl"
+    :type :evidence-recorded
+    :payload {:obligation "ob-unit-cl-dsl"
+              :passed? true
+              :fresh? true
+              :contract-digest :auto}}
+   {:id "ev-prop-canonical"
+    :type :evidence-recorded
+    :payload {:obligation "ob-prop-value-canonical"
+              :passed? true
+              :fresh? true
+              :seed-count 256
+              :contract-digest :auto}}
+   {:id "ev-e2e-non-exec"
+    :type :evidence-recorded
+    :payload {:obligation "ob-e2e-non-execution"
+              :passed? true
+              :fresh? true
+              :contract-digest :auto}}
+   {:id "ev-e2e-equiv"
+    :type :evidence-recorded
+    :payload {:obligation "ob-e2e-equivalence"
+              :passed? true
+              :fresh? true
+              :contract-digest :auto}}
+   {:id "ev-fm-0" :type :evidence-recorded
+    :payload {:obligation "fm-lisp-boundary-0" :passed? true :fresh? true :contract-digest :auto}}
+   {:id "ev-fm-1" :type :evidence-recorded
+    :payload {:obligation "fm-lisp-boundary-1" :passed? true :fresh? true :contract-digest :auto}}
+   {:id "ev-fm-2" :type :evidence-recorded
+    :payload {:obligation "fm-lisp-boundary-2" :passed? true :fresh? true :contract-digest :auto}}
+   {:id "ev-fm-3" :type :evidence-recorded
+    :payload {:obligation "fm-lisp-boundary-3" :passed? true :fresh? true :contract-digest :auto}}
+   {:id "ev-fm-4" :type :evidence-recorded
+    :payload {:obligation "fm-lisp-boundary-4" :passed? true :fresh? true :contract-digest :auto}}
+
+   ;; Domain 1: Static purity (4 pure-core + CLI evaluator), 6-way/5-canon disjointness, and all 5 fail-closed constructors
+   {:id "ev-obs-purity"
+    :type :observation-recorded
+    :payload {:kind :dsl/value-and-purity-audit
+              :complete? true
+              :facts [[:dsl/value-and-purity-audit "run-1"]
+                      [:purity-scan "run-1" "src/dsl.lisp" :pure-core :yes 0 0]
+                      [:purity-scan "run-1" "src/reader.lisp" :pure-core :yes 0 0]
+                      [:purity-scan "run-1" "src/harness.lisp" :pure-core :yes 0 0]
+                      [:purity-scan "run-1" "src/kernel-v1.lisp" :pure-core :yes 0 0]
+                      [:purity-scan "run-1" "src/cli.lisp" :offline-evaluator :yes 0 0]
+                      [:disjointness-eval "run-1" "six-way-five-canon" 6 5 :invalid :none]
+                      [:constructor-reject-eval "run-1" "bad-odd-dict" :odd-dict :invalid]
+                      [:constructor-reject-eval "run-1" "bad-dup-dict" :duplicate-dict-key :invalid]
+                      [:constructor-reject-eval "run-1" "bad-cl-cons" :raw-cl-cons :invalid]
+                      [:constructor-reject-eval "run-1" "bad-kw-slash" :malformed-keyword-slash :invalid]
+                      [:constructor-reject-eval "run-1" "bad-host-obj" :host-object :invalid]]}}
+
+   ;; Domain 2: Strict non-execution boundary (all 11 CLI commands + 4 extensions/symlinks), .edn --blob anti-spoofing, and all 6 emitter fail-closed checks
+   {:id "ev-obs-nonexec"
+    :type :observation-recorded
+    :payload {:kind :dsl/non-execution-audit
+              :complete? true
+              :facts [[:dsl/non-execution-audit "run-1"]
+                      [:evaluator-lisp-probe "run-1" "p-val-lisp" :validate :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-eval-lisp" :evaluate :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-stat-lisp" :status :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-next-lisp" :next :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-expl-lisp" :explain :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-prov-lisp" :prove :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-qry-lisp" :query :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-gate-lisp" :agent-gate :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-mexp-lisp" :macroexpand :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-low-lisp" :lower-v1 :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-rel-lisp" :check-relation :lisp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-eval-lsp" :evaluate :lsp 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-eval-cl" :evaluate :cl 4 :invalid :no :no]
+                      [:evaluator-lisp-probe "run-1" "p-eval-sym" :evaluate :symlink-lisp 4 :invalid :no :no]
+                      [:edn-blob-spoof-probe "run-1" "sp-undecl" :undeclared-blob-name 4 :invalid]
+                      [:edn-blob-spoof-probe "run-1" "sp-static" :blob-on-static-edn 4 :invalid]
+                      [:edn-blob-spoof-probe "run-1" "sp-nonv2" :blob-on-non-v2-edn 4 :invalid]
+                      [:emitter-reject-probe "run-1" "e-readeval" :read-eval 4 :no :none]
+                      [:emitter-reject-probe "run-1" "e-twoform" :two-form-read-eval 4 :no :none]
+                      [:emitter-reject-probe "run-1" "e-closure" :closure-return 4 :no :none]
+                      [:emitter-reject-probe "run-1" "e-ht" :hash-table-return 4 :no :none]
+                      [:emitter-reject-probe "run-1" "e-float" :float-return 4 :no :none]
+                      [:emitter-reject-probe "run-1" "e-nilblob" :nil-blob-value 4 :no :none]]}}
+
+   ;; Domain 3: Reviewer-readable source + expansion inspection across all 4 flagship contracts
+   {:id "ev-obs-inspect"
+    :type :observation-recorded
+    :payload {:kind :dsl/inspection-audit
+              :complete? true
+              :facts [[:dsl/inspection-audit "run-1"]
+                      [:inspect-eval "run-1" "ins-pool" :pool :yes :yes :yes :match]
+                      [:inspect-eval "run-1" "ins-service" :service :yes :yes :yes :match]
+                      [:inspect-eval "run-1" "ins-pass" :pass :yes :yes :yes :match]
+                      [:inspect-eval "run-1" "ins-refined" :refined :yes :yes :yes :match]]}}
+
+   ;; Domain 4: Exact .axl equivalence across all 11 flagship verdict scenarios + both bound mutation controls
+   {:id "ev-obs-equiv"
+    :type :observation-recorded
+    :payload {:kind :dsl/axl-equivalence-audit
+              :complete? true
+              :facts [[:dsl/axl-equivalence-audit "run-1"]
+                      [:sha256-digest-checked "run-1" "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:c200bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:c300cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:c500eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:c600ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d101111111111111111111111111111111111111111111111111111111111111" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d102222222222222222222222222222222222222222222222222222222222222" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d103333333333333333333333333333333333333333333333333333333333333" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d201444444444444444444444444444444444444444444444444444444444444" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d202555555555555555555555555555555555555555555555555555555555555" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d203666666666666666666666666666666666666666666666666666666666666" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d301777777777777777777777777777777777777777777777777777777777777" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d302888888888888888888888888888888888888888888888888888888888888" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d401999999999999999999999999999999999999999999999999999999999999" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d402000000000000000000000000000000000000000000000000000000000000" 64 :hex]
+                      [:sha256-digest-checked "run-1" "sha256:d403aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 64 :hex]
+                      [:equiv-eval "run-1" "eq-pool-ok" :pool :healthy "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "sha256:d101111111111111111111111111111111111111111111111111111111111111" "sha256:d101111111111111111111111111111111111111111111111111111111111111" :allow :allow 0 0]
+                      [:equiv-eval "run-1" "eq-pool-bug" :pool :buggy "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "sha256:d102222222222222222222222222222222222222222222222222222222222222" "sha256:d102222222222222222222222222222222222222222222222222222222222222" :deny :deny 2 2]
+                      [:equiv-eval "run-1" "eq-pool-miss" :pool :missing "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "sha256:d103333333333333333333333333333333333333333333333333333333333333" "sha256:d103333333333333333333333333333333333333333333333333333333333333" :defer :defer 3 3]
+                      [:equiv-eval "run-1" "eq-svc-ok" :service :healthy "sha256:c200bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "sha256:c200bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "sha256:d201444444444444444444444444444444444444444444444444444444444444" "sha256:d201444444444444444444444444444444444444444444444444444444444444" :allow :allow 0 0]
+                      [:equiv-eval "run-1" "eq-svc-bug" :service :faulty "sha256:c200bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "sha256:c200bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "sha256:d202555555555555555555555555555555555555555555555555555555555555" "sha256:d202555555555555555555555555555555555555555555555555555555555555" :deny :deny 2 2]
+                      [:equiv-eval "run-1" "eq-svc-miss" :service :missing "sha256:c200bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "sha256:c200bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "sha256:d203666666666666666666666666666666666666666666666666666666666666" "sha256:d203666666666666666666666666666666666666666666666666666666666666" :defer :defer 3 3]
+                      [:equiv-eval "run-1" "eq-pass-ok" :pass :healthy "sha256:c300cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" "sha256:c300cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" "sha256:d301777777777777777777777777777777777777777777777777777777777777" "sha256:d301777777777777777777777777777777777777777777777777777777777777" :allow :allow 0 0]
+                      [:equiv-eval "run-1" "eq-pass-swap" :pass :swapped "sha256:c300cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" "sha256:c300cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" "sha256:d302888888888888888888888888888888888888888888888888888888888888" "sha256:d302888888888888888888888888888888888888888888888888888888888888" :defer :defer 3 3]
+                      [:equiv-eval "run-1" "eq-ref-ok" :refined :healthy "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" "sha256:d401999999999999999999999999999999999999999999999999999999999999" "sha256:d401999999999999999999999999999999999999999999999999999999999999" :allow :allow 0 0]
+                      [:equiv-eval "run-1" "eq-ref-late" :refined :late-fault "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" "sha256:d402000000000000000000000000000000000000000000000000000000000000" "sha256:d402000000000000000000000000000000000000000000000000000000000000" :deny :deny 2 2]
+                      [:equiv-eval "run-1" "eq-ref-miss" :refined :missing "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" "sha256:d403aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" "sha256:d403aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" :defer :defer 3 3]
+                      [:equiv-control-eval "run-1" "ctrl-mut-pool" :pool "sha256:c500eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" "sha256:c100aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+                      [:equiv-control-eval "run-1" "ctrl-mut-ref" :refined "sha256:c600ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" "sha256:c400dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"]]}}
+
+   ;; Domain 5: .axl deprecation metadata, legacy non-regression, and distinct-family frontier-model review
+   {:id "ev-obs-dep"
+    :type :observation-recorded
+    :payload {:kind :dsl/deprecation-and-review-audit
+              :complete? true
+              :facts [[:dsl/deprecation-and-review-audit "run-1"]
+                      [:deprecation-eval "run-1" "dep-lang-spec" :deprecated :common-lisp-dsl 4 :pass]
+                      [:review-gate-eval "run-1" "rev-spec0019" "gemini-4-neon-high" :neon "gemini-4-carbon-high" :carbon :approved]]}}])
