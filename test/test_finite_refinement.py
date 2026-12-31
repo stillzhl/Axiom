@@ -141,7 +141,7 @@ class Refinement(unittest.TestCase):
         source = SOURCE.replace('["spent1" "spent"]', '["spent1" "valid"]')
         pin = self.check(3, source=source)["contract/digest"]
         data = deepcopy(self.good)
-        data["review"][1] = data["concrete"][0] = data["runs"][0] = pin
+        data["review"][1] = data["model"][0] = data["concrete"][0] = data["runs"][0] = pin
         # Only the reset measurement is available. No step can explain this denial.
         data["concrete"][2:] = ["spent1", []]
         result = report(self.check(2, data, source=source))

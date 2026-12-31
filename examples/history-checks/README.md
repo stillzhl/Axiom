@@ -80,7 +80,7 @@ changes the contract digest and invalidates previous review.
 | --- | --- | --- |
 | `review` | `[reviewer, contractDigest]` | The protected approval record |
 | `subject` | A quoted `sha256:` digest of the target | The controller's independent measurement |
-| `model` | `[initial, [[before, input, reply, after], …]]` | The unchanged finite-system adapter |
+| `model` | `[contractDigest, subjectDigest, initial, [[before, input, reply, after], …]]` | Bound visible transition table for that contract and subject |
 | `runs` | `[contractDigest, subjectDigest, [[variant, steps], …]]` | Independent runs against that subject |
 
 Take the `plan` from the `history-suite` obligation report in the JSON
@@ -89,8 +89,9 @@ reset for each request. Feed the inputs in order and record one
 `[before, input, reply, after]` row per step. Include rejected commands.
 Never build replies from the model. The variant `candidate` runs the
 unchanged implementation. Each other variant identifies a deliberate fault
-in a separate copy. The receipt binds the history campaign to the subject.
-The controller must bind the finite table and fault builds to that same run.
+in a separate copy. The receipts bind the visible model table and history
+campaign to the reviewed contract and measured subject; the controller must
+still authenticate that measurement and bind the fault builds to that run.
 
 Axiom deduplicates ordinary inputs and also tries the inputs of forbidden
 traces. An ordinary run follows the model even if its inputs came from a

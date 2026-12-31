@@ -25,11 +25,23 @@ DRIVER = r'''
 (loop for line = (read-line *standard-input* nil nil)
       while line
       do (handler-case
-             (let ((pair (axv:ax-vec-items (axr:read-strict-data line))))
-               (write-line (axc:json-str (axsys:check (svref pair 0) (svref pair 1)))))
+             (let* ((args (axv:ax-vec-items (axr:read-strict-data line)))
+                    (res (if (= (length args) 2)
+                             (axsys:check (svref args 0) (svref args 1))
+                             (let ((subj (svref args 3)))
+                               (axsys:check (svref args 0) (svref args 1)
+                                            :contract (svref args 2)
+                                            :subject (if (axv:ax-nil-p subj) nil subj)
+                                            :bound t)))))
+               (write-line (axc:json-str res)))
            (axv:axiom-error (e)
-             (write-line (axc:json-str
-                           (axv:ax-map-of "invalid" (axv:make-ax-str (axv:axiom-error-message e)))))))
+             (let ((reason (when (axv:ax-map-p (axv:axiom-error-details e))
+                             (axv:ax-map-get-kw (axv:axiom-error-details e) "reason"))))
+               (write-line (axc:json-str
+                            (if reason
+                                (axv:ax-map-of "invalid" (axv:make-ax-str (axv:axiom-error-message e))
+                                               "reason" reason)
+                                (axv:ax-map-of "invalid" (axv:make-ax-str (axv:axiom-error-message e)))))))))
          (finish-output))
 '''
 STATES, OUTPUTS = ['s0', 's1'], ['a', 'b']
@@ -37,6 +49,10 @@ OUTCOMES = list(itertools.product(OUTPUTS, STATES))
 WORDS = [list(seq) for n in range(1, 4) for seq in itertools.product(OUTPUTS, repeat=n)]
 KINDS = ['possible', 'forbidden']
 ENDS = [None] + STATES
+DIG_C1 = 'sha256:' + '1' * 64
+DIG_C2 = 'sha256:' + '2' * 64
+DIG_SA = 'sha256:' + 'a' * 64
+DIG_SB = 'sha256:' + 'b' * 64
 
 
 def rows(table):
@@ -52,7 +68,7 @@ def declare(reference, trace, kind, end):
             % (json.dumps(rows(reference)), kind, json.dumps(pairs), final))
 
 
-def claim(table, start, word, kind, target):
+def claim(table, start, word, kind, target, missing_reason='missing-model'):
     # A connected path must emit every requested reply in order.
     # Compute the whole available path first and compare its output prefix.
     path = []
@@ -70,43 +86,52 @@ def claim(table, start, word, kind, target):
         path = path[:mismatch + 1]
         status = 'output-mismatch'
     elif len(path) < len(word):
-        status = 'missing-model' if start is None else 'missing-transition'
+        status = missing_reason if start is None else 'missing-transition'
     elif target is not None and cursor != target:
         status = 'end-mismatch'
     else:
         status = 'trace-matched'
     matches = status == 'trace-matched'
     result = 'allow' if matches == (kind == 'possible') else 'deny'
-    if status.startswith('missing'):
+    if start is None or status == 'missing-transition':
         result = 'defer'
     return {'id': 'example', 'kind': kind, 'result': result, 'steps': path,
             'end': path[-1][3] if path else start, 'reason': status}
 
 
-def oracle(reference, table, start, word, kind, target):
-    req = claim(table, start, word, kind, target)
-    missing = [[s, 'tick'] for s in STATES if table.get(s) is None]
-    wrong = [s for s in STATES if table.get(s) and reference[s] != table[s]]
+def oracle(reference, table, start, word, kind, target, *, binding='legacy',
+           contract=None, subject=None, stale=None):
+    eff_start = None if stale else start
+    eff_table = {} if stale else table
+    missing_reason = stale or 'missing-model'
+    req = claim(eff_table, eff_start, word, kind, target, missing_reason=missing_reason)
+    missing = [[s, 'tick'] for s in STATES if eff_table.get(s) is None]
+    wrong = [s for s in STATES if eff_table.get(s) and reference[s] != eff_table[s]]
     reachable = []
-    state = start
+    state = eff_start
     while state and state not in reachable:
         reachable.append(state)
-        state = table[state][1] if table[state] else None
+        state = eff_table[state][1] if eff_table[state] else None
     report = {'expected': len(STATES), 'observed': len(STATES) - len(missing),
-              'reachable': reachable,
-              'requirements': [req], 'missing': missing, 'initial': start, 'mode': 'finite-system'}
-    if start is not None and start != 's0':
-        report.update(reason='initial-mismatch', counterexample={'expected': 's0', 'actual': start})
+              'reachable': reachable, 'binding': binding,
+              'requirements': [req], 'missing': missing, 'initial': eff_start, 'mode': 'finite-system'}
+    if binding == 'bound':
+        report['contract-digest'] = contract
+        report['subject-digest'] = subject
+    if stale:
+        report['reason'] = stale
+    elif eff_start is not None and eff_start != 's0':
+        report.update(reason='initial-mismatch', counterexample={'expected': 's0', 'actual': eff_start})
     elif wrong:
         s = wrong[0]
         report.update(reason='transition-mismatch', counterexample={
-            'state': s, 'input': 'tick', 'expected': list(reference[s]), 'actual': list(table[s])})
+            'state': s, 'input': 'tick', 'expected': list(reference[s]), 'actual': list(eff_table[s])})
     elif req['result'] == 'deny':
         report.update(reason='requirement-violated', counterexample=req)
     else:
-        report['reason'] = ('missing-model' if not start else 'incomplete-coverage' if missing
+        report['reason'] = ('missing-model' if not eff_start else 'incomplete-coverage' if missing
                             else 'system-complete')
-    report['result'] = 'deny' if 'counterexample' in report else ('defer' if missing else 'allow')
+    report['result'] = 'deny' if 'counterexample' in report else ('defer' if (stale or missing) else 'allow')
     return report
 
 
@@ -132,7 +157,7 @@ def run(proc):
                 proc.stdin.write(data + '\n')
                 proc.stdin.flush()
                 actual = json.loads(proc.stdout.readline())
-                expected = oracle(reference, table, start, word, kind, end)
+                expected = oracle(reference, table, start, word, kind, end, binding='legacy')
                 for key, record, history in [('system-digest', system, system_digests),
                                              ('model-digest', json.dumps(models), model_digests)]:
                     if key not in actual:
@@ -154,7 +179,73 @@ def run(proc):
     for history in (system_digests, model_digests):
         if len(set(history.values())) != len(history):
             raise AssertionError('Distinct systems or models have the same digest')
-    print(f'{total} cases agree with the Python oracle. {dict(counts)}')
+
+    # Spec 0018 bound-mode differential checks across current, missing, stale, and invalid receipts.
+    bound_counts = collections.Counter()
+    bound_systems = [
+        (dict(zip(STATES, OUTCOMES[:2])), ['a'], 'possible', 's0'),
+        (dict(zip(STATES, [OUTCOMES[1], OUTCOMES[2]])), ['a', 'b'], 'forbidden', None),
+        (dict(zip(STATES, [OUTCOMES[3], OUTCOMES[0]])), ['b', 'a'], 'possible', 's1'),
+    ]
+    scenarios = [
+        (DIG_C2, DIG_SA, DIG_C2, DIG_SA, None),
+        (DIG_C2, None,   DIG_C2, DIG_SA, 'missing-subject'),
+        (DIG_C2, DIG_SA, DIG_C1, DIG_SA, 'stale-contract'),
+        (DIG_C2, DIG_SB, DIG_C2, DIG_SA, 'stale-subject'),
+    ]
+    for reference, word, kind, end in bound_systems:
+        system = declare(reference, word, kind, end)
+        for start, table in candidates:
+            for exp_c, exp_s, got_c, got_s, stale in scenarios:
+                if start is None:
+                    models = []
+                    eff_stale = 'missing-subject' if exp_s is None else 'missing-model'
+                else:
+                    models = [[got_c, got_s, start, rows(table)[::-1]]]
+                    eff_stale = stale
+                subj_edn = 'nil' if exp_s is None else json.dumps(exp_s)
+                data = f'[{system} {json.dumps(models)} {json.dumps(exp_c)} {subj_edn}]'
+                proc.stdin.write(data + '\n')
+                proc.stdin.flush()
+                actual = json.loads(proc.stdout.readline())
+                expected = oracle(reference, table, start, word, kind, end,
+                                  binding='bound', contract=exp_c, subject=exp_s, stale=eff_stale)
+                actual.pop('system-digest')
+                mdig = actual.pop('model-digest')
+                if eff_stale:
+                    if mdig is not None:
+                        raise AssertionError(('stale must have nil model-digest', data, mdig))
+                elif not re.fullmatch(r'sha256:[0-9a-f]{64}', mdig or ''):
+                    raise AssertionError(('bad bound model-digest', data, mdig))
+                if actual != expected:
+                    raise AssertionError((data, expected, actual))
+                bound_counts[actual['result']] += 1
+
+        # Verify legacy 2-tuple, old-vocab stale, and duplicate-row stale directly in bound mode.
+        legacy_data = f'[{system} [["s0" {json.dumps(rows(reference))}]] {json.dumps(DIG_C2)} {json.dumps(DIG_SA)}]'
+        proc.stdin.write(legacy_data + '\n')
+        proc.stdin.flush()
+        res = json.loads(proc.stdout.readline())
+        if res.get('reason') != 'legacy-model-receipt':
+            raise AssertionError(('expected legacy-model-receipt', res))
+
+        old_vocab_data = f'[{system} [[{json.dumps(DIG_C1)} {json.dumps(DIG_SA)} "old-s" [["old-s" "old-i" "old-o" "old-s"]]]] {json.dumps(DIG_C2)} {json.dumps(DIG_SA)}]'
+        proc.stdin.write(old_vocab_data + '\n')
+        proc.stdin.flush()
+        res = json.loads(proc.stdout.readline())
+        if (res.get('result'), res.get('reason'), res.get('observed')) != ('defer', 'stale-contract', 0):
+            raise AssertionError(('expected stale-contract on old vocab', res))
+
+        dup_row = rows(reference)[0]
+        dup_stale_data = f'[{system} [[{json.dumps(DIG_C1)} {json.dumps(DIG_SA)} "s0" {json.dumps([dup_row, dup_row])}]] {json.dumps(DIG_C2)} {json.dumps(DIG_SA)}]'
+        proc.stdin.write(dup_stale_data + '\n')
+        proc.stdin.flush()
+        res = json.loads(proc.stdout.readline())
+        if 'invalid' not in res:
+            raise AssertionError(('expected invalid on duplicate stale rows', res))
+
+    bound_total = sum(bound_counts.values())
+    print(f'{total} legacy + {bound_total} bound cases agree with the Python oracle. legacy={dict(counts)} bound={dict(bound_counts)}')
 
 
 if __name__ == '__main__':

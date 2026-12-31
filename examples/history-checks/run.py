@@ -34,7 +34,7 @@ def collect(directory, mode, contract_digest, plan, refine):
     # Reach each visible state from reset and observe one more operation.
     rows = [probe("candidate", prefix + [op])[-1]
             for prefix in ([], ["tap"]) for op in ("tap", "reload")]
-    model = [rows[0][0], rows]
+    model = [contract_digest, subject, rows[0][0], rows]
     runs = [[variant, probe(variant, inputs)] for variant, inputs in plan]
     blobs = {"subject": subject, "model": model, "runs": [contract_digest, subject, runs]}
     if refine:

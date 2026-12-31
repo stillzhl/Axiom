@@ -214,7 +214,7 @@ class Histories(unittest.TestCase):
         pending = transform('(assoc gate :specs [(defspec "system" "r1" :draft)])')
         design = self.check(3, source=pending)
         blobs = deepcopy(self.blobs)
-        blobs["review"][1] = blobs["runs"][0] = design["contract/digest"]
+        blobs["review"][1] = blobs["model"][0] = blobs["runs"][0] = design["contract/digest"]
         decision = self.check(3, blobs, source=pending)
         self.assertEqual(report(decision, "contract-review")["result"], "allow")
         self.assertFalse(any(t["spec-accepted?"] for t in decision["tasks"]))

@@ -75,8 +75,9 @@ def compare(tmp, formal, mode, verdict, code):
     def blob(name):
         return json.loads((out / f"{name}.json").read_text(encoding="utf-8"))
 
-    initial, model = blob("model")
+    m_contract, m_subject, initial, model = blob("model")
     contract, subject, start, rows = blob("concrete")
+    same("model receipt", [m_contract, m_subject], [decision["contract/digest"], blob("subject")])
     same("receipt", [contract, subject], [decision["contract/digest"], blob("subject")])
     same("observed starts", [initial, start], [formal["initial"], formal["start"]])
     same("model", sorted(model), sorted(formal["contract"]))

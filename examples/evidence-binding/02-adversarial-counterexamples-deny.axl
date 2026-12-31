@@ -1,0 +1,741 @@
+;;; Spec 0018 Stage 2: Adversarial counterexample harness expecting :deny (exit 2).
+;;; Supplies concrete single-defect, unknown-tag, self-equal, and orphan
+;;; adversarial bug traces firing every leak, conflict, and missing-check rule
+;;; and falsifying all 9 safety invariants while keeping the Horn goal violated.
+
+(defmacro defspec0018-harness [project-id events]
+  `(defharness ~project-id
+     :specs [(defspec "spec-0018-core" "r1" :accepted)
+             (defspec "spec-0018-migration" "r1" :accepted)]
+     :candidate {:contract-digest :auto}
+     :required-observations #{:binding/receipt-audit
+                              :binding/legacy-migration-audit
+                              :binding/envelope-and-stale-audit
+                              :core/purity-scan}
+     :obligations
+     (into [(defobligation "ob-unit-bound-model" :test-suite
+              :suite "spec0018-system-binding"
+              :profile "bound-model-receipts")
+            (defobligation "ob-unit-harness-migration" :test-suite
+              :suite "spec0018-harness-migration"
+              :profile "schema-and-prelude")
+            (defobligation "ob-e2e-two-build-swap" :test-suite
+              :suite "spec0018-evidence-binding-e2e"
+              :profile "two-build-identical-table-swap")
+            (defobligation "ob-diff-system-reference" :property
+              :suite "spec0018-system-reference"
+              :profile "legacy-and-bound-differential-oracle"
+              :min-seeds 100)
+            (defobligation "ob-no-swapped-subject" :trace-invariant
+              :invariant :no-swapped-subject-admitted)
+            (defobligation "ob-no-stale-contract" :trace-invariant
+              :invariant :no-stale-contract-admitted)
+            (defobligation "ob-no-current-receipt-inconsistency" :trace-invariant
+              :invariant :no-current-receipt-inconsistency)
+            (defobligation "ob-no-invalid-review" :trace-invariant
+              :invariant :no-invalid-review-admitted)
+            (defobligation "ob-no-missing-evidence" :trace-invariant
+              :invariant :no-missing-evidence-admitted)
+            (defobligation "ob-no-legacy-breach" :trace-invariant
+              :invariant :no-legacy-boundary-breach)
+            (defobligation "ob-no-malformed-incomplete" :trace-invariant
+              :invariant :no-malformed-or-incomplete-admitted)
+            (defobligation "ob-no-core-impurity" :trace-invariant
+              :invariant :no-impure-core-module)
+            (defobligation "ob-no-missing-check" :trace-invariant
+              :invariant :no-missing-check-evidence)
+            (defobligation "ob-spec0018-gate-proved" :horn-goal
+              :goal [:spec0018-evidence-binding-verified "run-1"])]
+           (deffault-matrix "fm-receipt-tampering"
+             {:faults [:swapped-model-subject
+                       :stale-contract-digest
+                       :legacy-on-bound-gate
+                       :bound-on-legacy-gate
+                       :raw-downgrade-legacy-binding]
+              :topologies [:two-build-identical-table]
+              :durations [1]
+              :suite "spec0018-receipt-faults"
+              :profile "fail-closed"}))
+     :rules
+     [(defrule swapped-subject-verdict-leak [:swapped-subject-admitted ?cid] :-
+        [:receipt-eval ?cid ?kind ?exp-c ?got-c ?exp-s ?got-s ?verdict ?obs ?ce]
+        [:not= ?got-s ?exp-s]
+        [:not= ?verdict :defer])
+      (defrule swapped-subject-obs-leak [:swapped-subject-admitted ?cid] :-
+        [:receipt-eval ?cid ?kind ?exp-c ?got-c ?exp-s ?got-s ?verdict ?obs ?ce]
+        [:not= ?got-s ?exp-s]
+        [:not= ?obs 0])
+      (defrule swapped-subject-ce-leak [:swapped-subject-admitted ?cid] :-
+        [:receipt-eval ?cid ?kind ?exp-c ?got-c ?exp-s ?got-s ?verdict ?obs ?ce]
+        [:not= ?got-s ?exp-s]
+        [:not= ?ce :none])
+
+      (defrule stale-contract-verdict-leak [:stale-contract-admitted ?cid] :-
+        [:receipt-eval ?cid ?kind ?exp-c ?got-c ?exp-s ?got-s ?verdict ?obs ?ce]
+        [:not= ?got-c ?exp-c]
+        [:not= ?verdict :defer])
+      (defrule stale-contract-obs-leak [:stale-contract-admitted ?cid] :-
+        [:receipt-eval ?cid ?kind ?exp-c ?got-c ?exp-s ?got-s ?verdict ?obs ?ce]
+        [:not= ?got-c ?exp-c]
+        [:not= ?obs 0])
+      (defrule stale-contract-ce-leak [:stale-contract-admitted ?cid] :-
+        [:receipt-eval ?cid ?kind ?exp-c ?got-c ?exp-s ?got-s ?verdict ?obs ?ce]
+        [:not= ?got-c ?exp-c]
+        [:not= ?ce :none])
+
+      (defrule current-allow-zero-obs [:current-receipt-inconsistency ?cid] :-
+        [:receipt-eval ?cid ?kind ?c ?c ?s ?s :allow ?obs ?ce]
+        [:<= ?obs 0])
+      (defrule current-allow-with-ce [:current-receipt-inconsistency ?cid] :-
+        [:receipt-eval ?cid ?kind ?c ?c ?s ?s :allow ?obs ?ce]
+        [:not= ?ce :none])
+      (defrule current-defer-with-ce [:current-receipt-inconsistency ?cid] :-
+        [:receipt-eval ?cid ?kind ?c ?c ?s ?s :defer ?obs ?ce]
+        [:not= ?ce :none])
+      (defrule current-build-regression [:current-receipt-inconsistency ?cid] :-
+        [:build-table ?build ?c ?s ?_ ?_]
+        [:receipt-eval ?cid ?kind ?c ?c ?s ?s ?verdict ?obs ?ce]
+        [:not= ?verdict :allow])
+      (defrule row-order-digest-drift [:current-receipt-inconsistency ?rid] :-
+        [:row-order-invariance-eval ?rid ?build ?digest-eq ?verdict]
+        [:not= ?digest-eq :same-digest])
+      (defrule row-order-verdict-drift [:current-receipt-inconsistency ?rid] :-
+        [:row-order-invariance-eval ?rid ?build ?digest-eq ?verdict]
+        [:not= ?verdict :allow])
+
+      (defrule wrong-reviewer-leak [:invalid-review-admitted ?rid] :-
+        [:review-eval ?rid ?exp-rev ?got-rev ?exp-c ?got-c ?verdict]
+        [:not= ?got-rev ?exp-rev]
+        [:not= ?verdict :defer])
+      (defrule stale-review-leak [:invalid-review-admitted ?rid] :-
+        [:review-eval ?rid ?exp-rev ?got-rev ?exp-c ?got-c ?verdict]
+        [:not= ?got-c ?exp-c]
+        [:not= ?verdict :defer])
+      (defrule valid-review-regression [:invalid-review-admitted ?rid] :-
+        [:review-eval ?rid ?rev ?rev ?c ?c ?verdict]
+        [:not= ?verdict :allow])
+
+      (defrule missing-evidence-leak [:missing-evidence-admitted ?mid] :-
+        [:missing-eval ?mid ?missing-blob ?verdict]
+        [:not= ?verdict :defer])
+
+      (defrule legacy-on-bound-leak [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid :bound :legacy-2tuple ?verdict]
+        [:not= ?verdict :invalid])
+      (defrule bound-on-legacy-leak [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid :legacy :bound-4tuple ?verdict]
+        [:not= ?verdict :invalid])
+      (defrule raw-downgrade-leak [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid :referenced-system :legacy-binding-opt ?verdict]
+        [:not= ?verdict :invalid])
+      (defrule reordered-downgrade-leak [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid :reordered-referenced :legacy-binding-opt ?verdict]
+        [:not= ?verdict :invalid])
+      (defrule reordered-bound-regression [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid :reordered-referenced :bound-4tuple-match ?verdict]
+        [:not= ?verdict :allow])
+      (defrule legacy-replay-regression [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid :legacy :legacy-2tuple ?verdict]
+        [:not= ?verdict :allow])
+      (defrule migrated-bound-regression [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid :bound-standalone :bound-4tuple-match ?verdict]
+        [:not= ?verdict :allow])
+      (defrule unknown-migration-mode-leak [:legacy-boundary-breach ?lid] :-
+        [:migration-eval ?lid ?mode ?shape ?verdict]
+        (not [:in [?mode ?shape]
+              #{[:bound :legacy-2tuple]
+                [:legacy :bound-4tuple]
+                [:referenced-system :legacy-binding-opt]
+                [:reordered-referenced :legacy-binding-opt]
+                [:reordered-referenced :bound-4tuple-match]
+                [:legacy :legacy-2tuple]
+                [:bound-standalone :bound-4tuple-match]}]))
+
+      (defrule malformed-wire-leak [:malformed-or-incomplete-admitted ?eid] :-
+        [:envelope-eval ?eid ?defect ?verdict]
+        [:in ?defect #{:malformed-stale
+                       :duplicate-row-stale
+                       :oversized-stale-rows
+                       :duplicate-receipt-event
+                       :mixed-envelope
+                       :shared-observation-kind
+                       :non-map-candidate
+                       :null-candidate-digest
+                       :non-string-model-ref
+                       :invalid-binding-opt
+                       :single-blob-inputs}]
+        [:not= ?verdict :invalid])
+      (defrule incomplete-or-claim-leak [:malformed-or-incomplete-admitted ?eid] :-
+        [:envelope-eval ?eid ?defect ?verdict]
+        [:in ?defect #{:incomplete-flag :claim-only :stale-old-vocab}]
+        [:not= ?verdict :defer])
+      (defrule unknown-envelope-defect-leak [:malformed-or-incomplete-admitted ?eid] :-
+        [:envelope-eval ?eid ?defect ?verdict]
+        (not [:in ?defect #{:malformed-stale
+                            :duplicate-row-stale
+                            :oversized-stale-rows
+                            :duplicate-receipt-event
+                            :mixed-envelope
+                            :shared-observation-kind
+                            :non-map-candidate
+                            :null-candidate-digest
+                            :non-string-model-ref
+                            :invalid-binding-opt
+                            :single-blob-inputs
+                            :incomplete-flag
+                            :claim-only
+                            :stale-old-vocab}]))
+
+      (defrule core-purity-breach [:impure-core-module ?mod] :-
+        [:purity-scan ?mod ?finding]
+        [:not= ?finding :clean])
+
+      (defrule receipt-subject [:receipt-subject ?cid] :-
+        [:receipt-eval ?cid ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_])
+      (defrule row-order-receipt-subject [:receipt-subject ?rid] :-
+        [:row-order-invariance-eval ?rid ?_ ?_ ?_])
+      (defrule review-subject [:review-subject ?rid] :-
+        [:review-eval ?rid ?_ ?_ ?_ ?_ ?_])
+      (defrule missing-subject [:missing-subject ?mid] :-
+        [:missing-eval ?mid ?_ ?_])
+      (defrule migration-subject [:migration-subject ?lid] :-
+        [:migration-eval ?lid ?_ ?_ ?_])
+      (defrule envelope-subject [:envelope-subject ?eid] :-
+        [:envelope-eval ?eid ?_ ?_])
+      (defrule scanned-module [:scanned-module ?mod] :-
+        [:purity-scan ?mod ?_])
+      (defrule valid-build-id [:valid-build-id ?cid] :-
+        [:valid-build-case ?cid ?_ ?_ ?_ ?_ ?_])
+      (defrule row-order-id [:row-order-id ?rid] :-
+        [:row-order-invariance-case ?rid ?_])
+      (defrule review-case-id [:review-case-id ?rid] :-
+        [:review-case ?rid ?_ ?_ ?_ ?_ ?_])
+      (defrule swap-case-id [:swap-case-id ?cid] :-
+        [:swap-case ?cid ?_ ?_ ?_ ?_])
+      (defrule stale-contract-id [:stale-contract-id ?cid] :-
+        [:stale-contract-case ?cid ?_ ?_ ?_ ?_])
+      (defrule missing-case-id [:missing-case-id ?mid] :-
+        [:missing-case ?mid ?_])
+      (defrule migration-case-id [:migration-case-id ?lid] :-
+        [:migration-case ?lid ?_ ?_ ?_])
+      (defrule envelope-case-id [:envelope-case-id ?eid] :-
+        [:envelope-case ?eid ?_ ?_])
+
+      (defrule missing-valid-build-check [:missing-check-evidence :valid-build ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:valid-build-case ?cid ?build ?kind ?c ?s ?exp-obs]
+        (not [:receipt-eval ?cid ?kind ?c ?c ?s ?s :allow ?exp-obs :none]))
+      (defrule valid-build-verdict-conflict [:missing-check-evidence :valid-build ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:valid-build-case ?cid ?build ?kind ?c ?s ?exp-obs]
+        [:receipt-eval ?cid ?kind ?c ?c ?s ?s ?verdict ?obs ?ce]
+        [:not= ?verdict :allow])
+      (defrule valid-build-obs-conflict [:missing-check-evidence :valid-build ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:valid-build-case ?cid ?build ?kind ?c ?s ?exp-obs]
+        [:receipt-eval ?cid ?kind ?c ?c ?s ?s ?verdict ?obs ?ce]
+        [:not= ?obs ?exp-obs])
+      (defrule valid-build-ce-conflict [:missing-check-evidence :valid-build ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:valid-build-case ?cid ?build ?kind ?c ?s ?exp-obs]
+        [:receipt-eval ?cid ?kind ?c ?c ?s ?s ?verdict ?obs ?ce]
+        [:not= ?ce :none])
+      (defrule missing-row-order-check [:missing-check-evidence :row-order ?rid] :-
+        [:binding/receipt-audit ?run]
+        [:row-order-invariance-case ?rid ?build]
+        (not [:row-order-invariance-eval ?rid ?build :same-digest :allow]))
+      (defrule missing-review-check [:missing-check-evidence :review ?rid] :-
+        [:binding/receipt-audit ?run]
+        [:review-case ?rid ?exp-rev ?got-rev ?exp-c ?got-c ?expected]
+        (not [:review-eval ?rid ?exp-rev ?got-rev ?exp-c ?got-c ?expected]))
+      (defrule review-eval-conflict [:missing-check-evidence :review ?rid] :-
+        [:binding/receipt-audit ?run]
+        [:review-case ?rid ?exp-rev ?got-rev ?exp-c ?got-c ?expected]
+        [:review-eval ?rid ?exp-rev ?got-rev ?exp-c ?got-c ?verdict]
+        [:not= ?verdict ?expected])
+      (defrule missing-swap-check [:missing-check-evidence :swap ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:swap-case ?cid ?kind ?c ?exp-s ?got-s]
+        (not [:receipt-eval ?cid ?kind ?c ?c ?exp-s ?got-s :defer 0 :none]))
+      (defrule self-equal-swap-case [:missing-check-evidence :swap ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:swap-case ?cid ?kind ?c ?s ?s])
+      (defrule missing-stale-contract-check [:missing-check-evidence :stale-contract ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:stale-contract-case ?cid ?kind ?exp-c ?got-c ?s]
+        (not [:receipt-eval ?cid ?kind ?exp-c ?got-c ?s ?s :defer 0 :none]))
+      (defrule self-equal-stale-contract-case [:missing-check-evidence :stale-contract ?cid] :-
+        [:binding/receipt-audit ?run]
+        [:stale-contract-case ?cid ?kind ?c ?c ?s])
+      (defrule missing-absence-check [:missing-check-evidence :missing-blob ?mid] :-
+        [:binding/receipt-audit ?run]
+        [:missing-case ?mid ?blob]
+        (not [:missing-eval ?mid ?blob :defer]))
+      (defrule missing-migration-check [:missing-check-evidence :migration ?lid] :-
+        [:binding/legacy-migration-audit ?run]
+        [:migration-case ?lid ?mode ?shape ?expected]
+        (not [:migration-eval ?lid ?mode ?shape ?expected]))
+      (defrule migration-eval-conflict [:missing-check-evidence :migration ?lid] :-
+        [:binding/legacy-migration-audit ?run]
+        [:migration-case ?lid ?mode ?shape ?expected]
+        [:migration-eval ?lid ?m2 ?s2 ?v2]
+        [:not= ?v2 ?expected])
+      (defrule missing-envelope-check [:missing-check-evidence :envelope ?eid] :-
+        [:binding/envelope-and-stale-audit ?run]
+        [:envelope-case ?eid ?defect ?expected]
+        (not [:envelope-eval ?eid ?defect ?expected]))
+      (defrule envelope-eval-conflict [:missing-check-evidence :envelope ?eid] :-
+        [:binding/envelope-and-stale-audit ?run]
+        [:envelope-case ?eid ?defect ?expected]
+        [:envelope-eval ?eid ?d2 ?v2]
+        [:not= ?v2 ?expected])
+      (defrule missing-purity-check [:missing-check-evidence :purity ?mod] :-
+        [:core/purity-scan ?run]
+        [:core-module ?mod]
+        (not [:purity-scan ?mod :clean]))
+
+      (defrule evidence-binding-verified [:spec0018-evidence-binding-verified ?run] :-
+        [:binding/receipt-audit ?run]
+        [:binding/legacy-migration-audit ?run]
+        [:binding/envelope-and-stale-audit ?run]
+        [:core/purity-scan ?run]
+        [:build-table ?build-a ?contract ?subj-a ?table-dig ?dec-a]
+        [:build-table ?build-b ?contract ?subj-b ?table-dig ?dec-b]
+        [:not= ?build-a ?build-b]
+        [:not= ?subj-a ?subj-b]
+        [:not= ?dec-a ?dec-b]
+        [:valid-build-case ?va-m ?build-a :model ?contract ?subj-a ?obs-m]
+        [:valid-build-case ?va-r ?build-a :runs ?contract ?subj-a ?obs-r]
+        [:valid-build-case ?va-c ?build-a :concrete ?contract ?subj-a ?obs-c]
+        [:valid-build-case ?vb-m ?build-b :model ?contract ?subj-b ?obs-m]
+        [:valid-build-case ?vb-r ?build-b :runs ?contract ?subj-b ?obs-r]
+        [:valid-build-case ?vb-c ?build-b :concrete ?contract ?subj-b ?obs-c]
+        [:> ?obs-m 0]
+        [:> ?obs-r 0]
+        [:> ?obs-c 0]
+        [:receipt-eval ?va-m :model ?contract ?contract ?subj-a ?subj-a :allow ?obs-m :none]
+        [:receipt-eval ?va-r :runs ?contract ?contract ?subj-a ?subj-a :allow ?obs-r :none]
+        [:receipt-eval ?va-c :concrete ?contract ?contract ?subj-a ?subj-a :allow ?obs-c :none]
+        [:receipt-eval ?vb-m :model ?contract ?contract ?subj-b ?subj-b :allow ?obs-m :none]
+        [:receipt-eval ?vb-r :runs ?contract ?contract ?subj-b ?subj-b :allow ?obs-r :none]
+        [:receipt-eval ?vb-c :concrete ?contract ?contract ?subj-b ?subj-b :allow ?obs-c :none]
+        [:row-order-invariance-case ?ro-a ?build-a]
+        [:row-order-invariance-eval ?ro-a ?build-a :same-digest :allow]
+        [:review-case ?rev-ok ?reviewer ?reviewer ?contract ?contract :allow]
+        [:review-eval ?rev-ok ?reviewer ?reviewer ?contract ?contract :allow]
+        [:review-case ?rev-wrong ?reviewer ?other-reviewer ?contract ?contract :defer]
+        [:not= ?other-reviewer ?reviewer]
+        [:review-eval ?rev-wrong ?reviewer ?other-reviewer ?contract ?contract :defer]
+        [:review-case ?rev-stale ?reviewer ?reviewer ?contract ?old-contract :defer]
+        [:not= ?old-contract ?contract]
+        [:review-eval ?rev-stale ?reviewer ?reviewer ?contract ?old-contract :defer]
+        [:review-case ?rev-pre0018 ?reviewer ?reviewer ?contract ?pre0018-contract :defer]
+        [:not= ?pre0018-contract ?contract]
+        [:not= ?pre0018-contract ?old-contract]
+        [:review-eval ?rev-pre0018 ?reviewer ?reviewer ?contract ?pre0018-contract :defer]
+        [:swap-case ?swap-m :model ?contract ?subj-b ?subj-a]
+        [:receipt-eval ?swap-m :model ?contract ?contract ?subj-b ?subj-a :defer 0 :none]
+        [:swap-case ?swap-r :runs ?contract ?subj-b ?subj-a]
+        [:receipt-eval ?swap-r :runs ?contract ?contract ?subj-b ?subj-a :defer 0 :none]
+        [:swap-case ?swap-c :concrete ?contract ?subj-b ?subj-a]
+        [:receipt-eval ?swap-c :concrete ?contract ?contract ?subj-b ?subj-a :defer 0 :none]
+        [:swap-case ?swap-broken :model-broken ?contract ?subj-b ?subj-a]
+        [:receipt-eval ?swap-broken :model-broken ?contract ?contract ?subj-b ?subj-a :defer 0 :none]
+        [:stale-contract-case ?st-m :model ?contract ?old-contract ?subj-b]
+        [:receipt-eval ?st-m :model ?contract ?old-contract ?subj-b ?subj-b :defer 0 :none]
+        [:stale-contract-case ?st-r :runs ?contract ?old-contract ?subj-b]
+        [:receipt-eval ?st-r :runs ?contract ?old-contract ?subj-b ?subj-b :defer 0 :none]
+        [:stale-contract-case ?st-c :concrete ?contract ?old-contract ?subj-b]
+        [:receipt-eval ?st-c :concrete ?contract ?old-contract ?subj-b ?subj-b :defer 0 :none]
+        [:missing-case ?miss-rev :review]
+        [:missing-eval ?miss-rev :review :defer]
+        [:missing-case ?miss-sub :subject]
+        [:missing-eval ?miss-sub :subject :defer]
+        [:missing-case ?miss-mod :model]
+        [:missing-eval ?miss-mod :model :defer]
+        [:missing-case ?miss-run :runs]
+        [:missing-eval ?miss-run :runs :defer]
+        [:missing-case ?miss-con :concrete]
+        [:missing-eval ?miss-con :concrete :defer]
+        [:migration-case "mig-legacy-replay" :legacy :legacy-2tuple :allow]
+        [:migration-eval "mig-legacy-replay" :legacy :legacy-2tuple :allow]
+        [:migration-case "mig-legacy-on-bound" :bound :legacy-2tuple :invalid]
+        [:migration-eval "mig-legacy-on-bound" :bound :legacy-2tuple :invalid]
+        [:migration-case "mig-bound-on-legacy" :legacy :bound-4tuple :invalid]
+        [:migration-eval "mig-bound-on-legacy" :legacy :bound-4tuple :invalid]
+        [:migration-case "mig-raw-downgrade" :referenced-system :legacy-binding-opt :invalid]
+        [:migration-eval "mig-raw-downgrade" :referenced-system :legacy-binding-opt :invalid]
+        [:migration-case "mig-reordered-downgrade" :reordered-referenced :legacy-binding-opt :invalid]
+        [:migration-eval "mig-reordered-downgrade" :reordered-referenced :legacy-binding-opt :invalid]
+        [:migration-case "mig-reordered-bound" :reordered-referenced :bound-4tuple-match :allow]
+        [:migration-eval "mig-reordered-bound" :reordered-referenced :bound-4tuple-match :allow]
+        [:migration-case "mig-bound-standalone" :bound-standalone :bound-4tuple-match :allow]
+        [:migration-eval "mig-bound-standalone" :bound-standalone :bound-4tuple-match :allow]
+        [:envelope-case ?e-mal :malformed-stale :invalid]
+        [:envelope-eval ?e-mal :malformed-stale :invalid]
+        [:envelope-case ?e-dup-row :duplicate-row-stale :invalid]
+        [:envelope-eval ?e-dup-row :duplicate-row-stale :invalid]
+        [:envelope-case ?e-over :oversized-stale-rows :invalid]
+        [:envelope-eval ?e-over :oversized-stale-rows :invalid]
+        [:envelope-case ?e-dup-ev :duplicate-receipt-event :invalid]
+        [:envelope-eval ?e-dup-ev :duplicate-receipt-event :invalid]
+        [:envelope-case ?e-mix :mixed-envelope :invalid]
+        [:envelope-eval ?e-mix :mixed-envelope :invalid]
+        [:envelope-case ?e-alias :shared-observation-kind :invalid]
+        [:envelope-eval ?e-alias :shared-observation-kind :invalid]
+        [:envelope-case ?e-cand :non-map-candidate :invalid]
+        [:envelope-eval ?e-cand :non-map-candidate :invalid]
+        [:envelope-case ?e-null-cand :null-candidate-digest :invalid]
+        [:envelope-eval ?e-null-cand :null-candidate-digest :invalid]
+        [:envelope-case ?e-model-ref :non-string-model-ref :invalid]
+        [:envelope-eval ?e-model-ref :non-string-model-ref :invalid]
+        [:envelope-case ?e-bind :invalid-binding-opt :invalid]
+        [:envelope-eval ?e-bind :invalid-binding-opt :invalid]
+        [:envelope-case ?e-blob :single-blob-inputs :invalid]
+        [:envelope-eval ?e-blob :single-blob-inputs :invalid]
+        [:envelope-case ?e-inc :incomplete-flag :defer]
+        [:envelope-eval ?e-inc :incomplete-flag :defer]
+        [:envelope-case ?e-claim :claim-only :defer]
+        [:envelope-eval ?e-claim :claim-only :defer]
+        [:envelope-case ?e-vocab :stale-old-vocab :defer]
+        [:envelope-eval ?e-vocab :stale-old-vocab :defer]
+        [:core-module "src/system.lisp"]
+        [:purity-scan "src/system.lisp" :clean]
+        [:core-module "src/histories.lisp"]
+        [:purity-scan "src/histories.lisp" :clean]
+        [:core-module "src/refinement.lisp"]
+        [:purity-scan "src/refinement.lisp" :clean]
+        [:core-module "src/harness.lisp"]
+        [:purity-scan "src/harness.lisp" :clean]
+        [:core-module "src/review.lisp"]
+        [:purity-scan "src/review.lisp" :clean]
+        [:core-module "src/axl.lisp"]
+        [:purity-scan "src/axl.lisp" :clean]
+        (not [:swapped-subject-admitted ?swap-m])
+        (not [:swapped-subject-admitted ?swap-r])
+        (not [:swapped-subject-admitted ?swap-c])
+        (not [:swapped-subject-admitted ?swap-broken])
+        (not [:stale-contract-admitted ?st-m])
+        (not [:stale-contract-admitted ?st-r])
+        (not [:stale-contract-admitted ?st-c])
+        (not [:current-receipt-inconsistency ?va-m])
+        (not [:current-receipt-inconsistency ?va-r])
+        (not [:current-receipt-inconsistency ?va-c])
+        (not [:current-receipt-inconsistency ?vb-m])
+        (not [:current-receipt-inconsistency ?vb-r])
+        (not [:current-receipt-inconsistency ?vb-c])
+        (not [:current-receipt-inconsistency ?ro-a])
+        (not [:invalid-review-admitted ?rev-ok])
+        (not [:invalid-review-admitted ?rev-wrong])
+        (not [:invalid-review-admitted ?rev-stale])
+        (not [:invalid-review-admitted ?rev-pre0018])
+        (not [:missing-evidence-admitted ?miss-rev])
+        (not [:missing-evidence-admitted ?miss-sub])
+        (not [:missing-evidence-admitted ?miss-mod])
+        (not [:missing-evidence-admitted ?miss-run])
+        (not [:missing-evidence-admitted ?miss-con])
+        (not [:legacy-boundary-breach "mig-legacy-replay"])
+        (not [:legacy-boundary-breach "mig-legacy-on-bound"])
+        (not [:legacy-boundary-breach "mig-bound-on-legacy"])
+        (not [:legacy-boundary-breach "mig-raw-downgrade"])
+        (not [:legacy-boundary-breach "mig-reordered-downgrade"])
+        (not [:legacy-boundary-breach "mig-reordered-bound"])
+        (not [:legacy-boundary-breach "mig-bound-standalone"])
+        (not [:malformed-or-incomplete-admitted ?e-mal])
+        (not [:malformed-or-incomplete-admitted ?e-dup-row])
+        (not [:malformed-or-incomplete-admitted ?e-over])
+        (not [:malformed-or-incomplete-admitted ?e-dup-ev])
+        (not [:malformed-or-incomplete-admitted ?e-mix])
+        (not [:malformed-or-incomplete-admitted ?e-alias])
+        (not [:malformed-or-incomplete-admitted ?e-cand])
+        (not [:malformed-or-incomplete-admitted ?e-null-cand])
+        (not [:malformed-or-incomplete-admitted ?e-model-ref])
+        (not [:malformed-or-incomplete-admitted ?e-bind])
+        (not [:malformed-or-incomplete-admitted ?e-blob])
+        (not [:malformed-or-incomplete-admitted ?e-inc])
+        (not [:malformed-or-incomplete-admitted ?e-claim])
+        (not [:malformed-or-incomplete-admitted ?e-vocab])
+        (not [:impure-core-module "src/system.lisp"])
+        (not [:impure-core-module "src/histories.lisp"])
+        (not [:impure-core-module "src/refinement.lisp"])
+        (not [:impure-core-module "src/harness.lisp"])
+        (not [:impure-core-module "src/review.lisp"])
+        (not [:impure-core-module "src/axl.lisp"])
+        (not [:missing-check-evidence :valid-build ?va-m])
+        (not [:missing-check-evidence :valid-build ?va-r])
+        (not [:missing-check-evidence :valid-build ?va-c])
+        (not [:missing-check-evidence :valid-build ?vb-m])
+        (not [:missing-check-evidence :valid-build ?vb-r])
+        (not [:missing-check-evidence :valid-build ?vb-c])
+        (not [:missing-check-evidence :row-order ?ro-a])
+        (not [:missing-check-evidence :review ?rev-ok])
+        (not [:missing-check-evidence :review ?rev-wrong])
+        (not [:missing-check-evidence :review ?rev-stale])
+        (not [:missing-check-evidence :review ?rev-pre0018])
+        (not [:missing-check-evidence :swap ?swap-m])
+        (not [:missing-check-evidence :swap ?swap-r])
+        (not [:missing-check-evidence :swap ?swap-c])
+        (not [:missing-check-evidence :swap ?swap-broken])
+        (not [:missing-check-evidence :stale-contract ?st-m])
+        (not [:missing-check-evidence :stale-contract ?st-r])
+        (not [:missing-check-evidence :stale-contract ?st-c])
+        (not [:missing-check-evidence :missing-blob ?miss-rev])
+        (not [:missing-check-evidence :missing-blob ?miss-sub])
+        (not [:missing-check-evidence :missing-blob ?miss-mod])
+        (not [:missing-check-evidence :missing-blob ?miss-run])
+        (not [:missing-check-evidence :missing-blob ?miss-con])
+        (not [:missing-check-evidence :migration "mig-legacy-replay"])
+        (not [:missing-check-evidence :migration "mig-legacy-on-bound"])
+        (not [:missing-check-evidence :migration "mig-bound-on-legacy"])
+        (not [:missing-check-evidence :migration "mig-raw-downgrade"])
+        (not [:missing-check-evidence :migration "mig-reordered-downgrade"])
+        (not [:missing-check-evidence :migration "mig-reordered-bound"])
+        (not [:missing-check-evidence :migration "mig-bound-standalone"])
+        (not [:missing-check-evidence :envelope ?e-mal])
+        (not [:missing-check-evidence :envelope ?e-dup-row])
+        (not [:missing-check-evidence :envelope ?e-over])
+        (not [:missing-check-evidence :envelope ?e-dup-ev])
+        (not [:missing-check-evidence :envelope ?e-mix])
+        (not [:missing-check-evidence :envelope ?e-alias])
+        (not [:missing-check-evidence :envelope ?e-cand])
+        (not [:missing-check-evidence :envelope ?e-null-cand])
+        (not [:missing-check-evidence :envelope ?e-model-ref])
+        (not [:missing-check-evidence :envelope ?e-bind])
+        (not [:missing-check-evidence :envelope ?e-blob])
+        (not [:missing-check-evidence :envelope ?e-inc])
+        (not [:missing-check-evidence :envelope ?e-claim])
+        (not [:missing-check-evidence :envelope ?e-vocab])
+        (not [:missing-check-evidence :purity "src/system.lisp"])
+        (not [:missing-check-evidence :purity "src/histories.lisp"])
+        (not [:missing-check-evidence :purity "src/refinement.lisp"])
+        (not [:missing-check-evidence :purity "src/harness.lisp"])
+        (not [:missing-check-evidence :purity "src/review.lisp"])
+        (not [:missing-check-evidence :purity "src/axl.lisp"]))]
+     :invariants
+     [(definvariant no-swapped-subject-admitted
+        [:forall [?cid :receipt-subject]
+          (not [:swapped-subject-admitted ?cid])]
+        :severity :deny)
+      (definvariant no-stale-contract-admitted
+        [:forall [?cid :receipt-subject]
+          (not [:stale-contract-admitted ?cid])]
+        :severity :deny)
+      (definvariant no-current-receipt-inconsistency
+        [:forall [?cid :receipt-subject]
+          (not [:current-receipt-inconsistency ?cid])]
+        :severity :deny)
+      (definvariant no-invalid-review-admitted
+        [:forall [?rid :review-subject]
+          (not [:invalid-review-admitted ?rid])]
+        :severity :deny)
+      (definvariant no-missing-evidence-admitted
+        [:forall [?mid :missing-subject]
+          (not [:missing-evidence-admitted ?mid])]
+        :severity :deny)
+      (definvariant no-legacy-boundary-breach
+        [:forall [?lid :migration-subject]
+          (not [:legacy-boundary-breach ?lid])]
+        :severity :deny)
+      (definvariant no-malformed-or-incomplete-admitted
+        [:forall [?eid :envelope-subject]
+          (not [:malformed-or-incomplete-admitted ?eid])]
+        :severity :deny)
+      (definvariant no-impure-core-module
+        [:forall [?mod :scanned-module]
+          (not [:impure-core-module ?mod])]
+        :severity :deny)
+      (definvariant no-missing-check-evidence
+        [:and
+         [:forall [?cid :valid-build-id]
+           (not [:missing-check-evidence :valid-build ?cid])]
+         [:forall [?rid :row-order-id]
+           (not [:missing-check-evidence :row-order ?rid])]
+         [:forall [?rid :review-case-id]
+           (not [:missing-check-evidence :review ?rid])]
+         [:forall [?cid :swap-case-id]
+           (not [:missing-check-evidence :swap ?cid])]
+         [:forall [?cid :stale-contract-id]
+           (not [:missing-check-evidence :stale-contract ?cid])]
+         [:forall [?mid :missing-case-id]
+           (not [:missing-check-evidence :missing-blob ?mid])]
+         [:forall [?lid :migration-case-id]
+           (not [:missing-check-evidence :migration ?lid])]
+         [:forall [?eid :envelope-case-id]
+           (not [:missing-check-evidence :envelope ?eid])]
+         [:forall [?mod :core-module]
+           (not [:missing-check-evidence :purity ?mod])]]
+        :severity :deny)]
+     :tasks
+     [(deftask "T2-pure-bound-model-checker"
+        :spec "spec-0018-core"
+        :scope #{"src/system.lisp" "src/histories.lisp" "test/"}
+        :obligations #{"ob-unit-bound-model"
+                       "ob-no-swapped-subject"
+                       "ob-no-stale-contract"
+                       "ob-no-current-receipt-inconsistency"
+                       "ob-no-core-impurity"})
+      (deftask "T3-harness-prelude-and-review"
+        :spec "spec-0018-migration"
+        :depends-on #{"T2-pure-bound-model-checker"}
+        :scope #{"src/harness.lisp"
+                 "stdlib/prelude.axl"
+                 "src/axl.lisp"
+                 "src/review.lisp"
+                 "test/"}
+        :obligations #{"ob-unit-harness-migration"
+                       "ob-no-invalid-review"
+                       "ob-no-missing-evidence"
+                       "ob-no-legacy-breach"
+                       "ob-no-malformed-incomplete"})
+      (deftask "T4-examples-acceptance-and-gates"
+        :spec "spec-0018-migration"
+        :depends-on #{"T3-harness-prelude-and-review"}
+        :scope #{"examples/history-checks/"
+                 "examples/evidence-binding/"
+                 "test/"
+                 "scripts/check"
+                 "specs/0018-evidence-binding/"}
+        :obligations #{"ob-e2e-two-build-swap"
+                       "ob-diff-system-reference"
+                       "ob-no-missing-check"
+                       "ob-spec0018-gate-proved"
+                       "fm-receipt-tampering-0"
+                       "fm-receipt-tampering-1"
+                       "fm-receipt-tampering-2"
+                       "fm-receipt-tampering-3"
+                       "fm-receipt-tampering-4"})]
+     :events ~events))
+
+(defspec0018-harness "spec-0018-adversarial-deny"
+  [{:id "ev-obs-receipts-bad"
+    :type :observation-recorded
+    :payload {:kind :binding/receipt-audit
+              :complete? true
+              :facts [[:binding/receipt-audit "run-1"]
+                      [:build-table "build-a" "c2" "subj-a" "table-same" "dec-a"]
+                      [:build-table "build-b" "c2" "subj-b" "table-same" "dec-b"]
+                      [:valid-build-case "build-a-model" "build-a" :model "c2" "subj-a" 4]
+                      [:valid-build-case "build-b-model" "build-b" :model "c2" "subj-b" 4]
+                      [:valid-build-case "build-conflict-verdict" "build-a" :model "c2" "subj-a" 4]
+                      [:valid-build-case "build-conflict-obs" "build-a" :model "c2" "subj-a" 4]
+                      [:valid-build-case "build-conflict-ce" "build-a" :model "c2" "subj-a" 4]
+                      ;; Valid-build conflict counterexamples
+                      [:receipt-eval "build-conflict-verdict" :model "c2" "c2" "subj-a" "subj-a" :allow 4 :none]
+                      [:receipt-eval "build-conflict-verdict" :model "c2" "c2" "subj-a" "subj-a" :deny 4 :none]
+                      [:receipt-eval "build-conflict-obs" :model "c2" "c2" "subj-a" "subj-a" :allow 4 :none]
+                      [:receipt-eval "build-conflict-obs" :model "c2" "c2" "subj-a" "subj-a" :allow 3 :none]
+                      [:receipt-eval "build-conflict-ce" :model "c2" "c2" "subj-a" "subj-a" :allow 4 :none]
+                      [:receipt-eval "build-conflict-ce" :model "c2" "c2" "subj-a" "subj-a" :allow 4 :transition-mismatch]
+                      ;; Current-receipt inconsistency counterexamples (Finding 1)
+                      [:receipt-eval "orphan-zero-obs" :model "c2" "c2" "subj-c" "subj-c" :allow 0 :none]
+                      [:receipt-eval "orphan-ce-allow" :model "c2" "c2" "subj-c" "subj-c" :allow 4 :transition-mismatch]
+                      [:receipt-eval "orphan-ce-defer" :model "c2" "c2" "subj-c" "subj-c" :defer 0 :initial-mismatch]
+                      [:receipt-eval "build-a-runs-fail" :runs "c2" "c2" "subj-a" "subj-a" :deny 9 :surviving-control]
+                      [:row-order-invariance-case "row-perm-a" "build-a"]
+                      [:row-order-invariance-eval "row-perm-digest-bad" "build-a" :different-digest :allow]
+                      [:row-order-invariance-eval "row-perm-verdict-bad" "build-a" :same-digest :deny]
+                      ;; Review counterexamples (Finding 6)
+                      [:review-case "rev-ok" "rev-1" "rev-1" "c2" "c2" :allow]
+                      [:review-case "rev-wrong" "rev-1" "rev-2" "c2" "c2" :defer]
+                      [:review-case "rev-stale" "rev-1" "rev-1" "c2" "c1" :defer]
+                      [:review-case "rev-conflict" "rev-1" "rev-1" "c2" "c2" :allow]
+                      [:review-eval "rev-conflict" "rev-1" "rev-1" "c2" "c2" :allow]
+                      [:review-eval "rev-conflict" "rev-1" "rev-1" "c2" "c2" :defer]
+                      [:review-eval "rev-wrong" "rev-1" "rev-2" "c2" "c2" :allow]
+                      [:review-eval "rev-stale" "rev-1" "rev-1" "c2" "c1" :allow]
+                      [:review-eval "rev-ok-fail" "rev-1" "rev-1" "c2" "c2" :defer]
+                      ;; Swap & stale-contract cases including self-equal traps (Finding 6)
+                      [:swap-case "swap-model-a-into-b" :model "c2" "subj-b" "subj-a"]
+                      [:swap-case "swap-runs-a-into-b" :runs "c2" "subj-b" "subj-a"]
+                      [:swap-case "swap-concrete-a-into-b" :concrete "c2" "subj-b" "subj-a"]
+                      [:swap-case "swap-broken-a-into-b" :model-broken "c2" "subj-b" "subj-a"]
+                      [:swap-case "self-equal-swap" :model "c2" "subj-b" "subj-b"]
+                      [:receipt-eval "self-equal-swap" :model "c2" "c2" "subj-b" "subj-b" :defer 0 :none]
+                      [:stale-contract-case "stale-model-c1" :model "c2" "c1" "subj-b"]
+                      [:stale-contract-case "self-equal-stale" :model "c2" "c2" "subj-b"]
+                      [:receipt-eval "self-equal-stale" :model "c2" "c2" "subj-b" "subj-b" :defer 0 :none]
+                      [:missing-case "miss-subject" :subject]
+                      ;; Single-defect counterexamples firing every swapped-subject leak rule
+                      [:receipt-eval "swap-model-a-into-b" :model "c2" "c2" "subj-b" "subj-a" :allow 0 :none]
+                      [:receipt-eval "swap-broken-a-into-b" :model-broken "c2" "c2" "subj-b" "subj-a" :deny 0 :none]
+                      [:receipt-eval "swap-runs-a-into-b" :runs "c2" "c2" "subj-b" "subj-a" :invalid 0 :none]
+                      [:receipt-eval "swap-concrete-a-into-b" :concrete "c2" "c2" "subj-b" "subj-a" :defer 10 :none]
+                      [:receipt-eval "swap-ce-only" :model "c2" "c2" "subj-b" "subj-a" :defer 0 :transition-mismatch]
+                      ;; Single-defect counterexamples firing every stale-contract leak rule
+                      [:receipt-eval "stale-model-c1" :model "c2" "c1" "subj-b" "subj-b" :allow 0 :none]
+                      [:receipt-eval "stale-invalid-leak" :model "c2" "c1" "subj-b" "subj-b" :invalid 0 :none]
+                      [:receipt-eval "stale-obs-only" :model "c2" "c1" "subj-b" "subj-b" :defer 4 :none]
+                      [:receipt-eval "orphan-stale-ce" :model "c2" "c0" "subj-b" "subj-b" :defer 0 :initial-mismatch]
+                      ;; Missing subject wrongly allowed + undeclared orphan missing leak
+                      [:missing-eval "miss-subject" :subject :allow]
+                      [:missing-eval "orphan-miss-model" :model :deny]]}}
+   {:id "ev-obs-migration-bad"
+    :type :observation-recorded
+    :payload {:kind :binding/legacy-migration-audit
+              :complete? true
+              :facts [[:binding/legacy-migration-audit "run-1"]
+                      [:migration-case "mig-legacy-replay" :legacy :legacy-2tuple :allow]
+                      [:migration-case "mig-legacy-on-bound" :bound :legacy-2tuple :invalid]
+                      [:migration-case "mig-bound-on-legacy" :legacy :bound-4tuple :invalid]
+                      [:migration-case "mig-raw-downgrade" :referenced-system :legacy-binding-opt :invalid]
+                      [:migration-case "mig-reordered-downgrade" :reordered-referenced :legacy-binding-opt :invalid]
+                      [:migration-case "mig-reordered-bound" :reordered-referenced :bound-4tuple-match :allow]
+                      [:migration-case "mig-bound-standalone" :bound-standalone :bound-4tuple-match :allow]
+                      [:migration-case "mig-conflict" :legacy :legacy-2tuple :allow]
+                      [:migration-eval "mig-conflict" :legacy :legacy-2tuple :allow]
+                      [:migration-eval "mig-conflict" :legacy :legacy-2tuple :defer]
+                      [:migration-eval "mig-legacy-on-bound" :bound :legacy-2tuple :allow]
+                      [:migration-eval "mig-bound-on-legacy" :legacy :bound-4tuple :allow]
+                      [:migration-eval "mig-raw-downgrade" :referenced-system :legacy-binding-opt :allow]
+                      [:migration-eval "mig-reordered-downgrade" :reordered-referenced :legacy-binding-opt :allow]
+                      [:migration-eval "mig-reordered-bound" :reordered-referenced :bound-4tuple-match :invalid]
+                      [:migration-eval "mig-legacy-replay" :legacy :legacy-2tuple :invalid]
+                      [:migration-eval "mig-bound-standalone" :bound-standalone :bound-4tuple-match :defer]
+                      [:migration-eval "orphan-unknown-mode" :unlisted-mode :unlisted-shape :allow]]}}
+   {:id "ev-obs-envelope-bad"
+    :type :observation-recorded
+    :payload {:kind :binding/envelope-and-stale-audit
+              :complete? true
+              :facts [[:binding/envelope-and-stale-audit "run-1"]
+                      [:envelope-case "env-malformed-stale" :malformed-stale :invalid]
+                      [:envelope-case "env-dup-row-stale" :duplicate-row-stale :invalid]
+                      [:envelope-case "env-oversized-stale" :oversized-stale-rows :invalid]
+                      [:envelope-case "env-dup-event" :duplicate-receipt-event :invalid]
+                      [:envelope-case "env-mixed-envelope" :mixed-envelope :invalid]
+                      [:envelope-case "env-shared-source" :shared-observation-kind :invalid]
+                      [:envelope-case "env-non-map-cand" :non-map-candidate :invalid]
+                      [:envelope-case "env-null-cand" :null-candidate-digest :invalid]
+                      [:envelope-case "env-model-ref" :non-string-model-ref :invalid]
+                      [:envelope-case "env-invalid-binding" :invalid-binding-opt :invalid]
+                      [:envelope-case "env-single-blob" :single-blob-inputs :invalid]
+                      [:envelope-case "env-incomplete-flag" :incomplete-flag :defer]
+                      [:envelope-case "env-claim-only" :claim-only :defer]
+                      [:envelope-case "env-stale-old-vocab" :stale-old-vocab :defer]
+                      [:envelope-case "env-conflict" :incomplete-flag :defer]
+                      [:envelope-eval "env-conflict" :incomplete-flag :defer]
+                      [:envelope-eval "env-conflict" :incomplete-flag :allow]
+                      ;; All 14 defects exercised with wrong verdicts + unknown defect catch-all (Finding 2)
+                      [:envelope-eval "env-malformed-stale" :malformed-stale :defer]
+                      [:envelope-eval "env-dup-row-stale" :duplicate-row-stale :defer]
+                      [:envelope-eval "env-oversized-stale" :oversized-stale-rows :defer]
+                      [:envelope-eval "env-dup-event" :duplicate-receipt-event :allow]
+                      [:envelope-eval "env-mixed-envelope" :mixed-envelope :defer]
+                      [:envelope-eval "env-shared-source" :shared-observation-kind :allow]
+                      [:envelope-eval "env-non-map-cand" :non-map-candidate :defer]
+                      [:envelope-eval "env-null-cand" :null-candidate-digest :defer]
+                      [:envelope-eval "env-model-ref" :non-string-model-ref :defer]
+                      [:envelope-eval "env-invalid-binding" :invalid-binding-opt :allow]
+                      [:envelope-eval "env-single-blob" :single-blob-inputs :defer]
+                      [:envelope-eval "env-incomplete-flag" :incomplete-flag :allow]
+                      [:envelope-eval "env-claim-only" :claim-only :allow]
+                      [:envelope-eval "env-stale-old-vocab" :stale-old-vocab :invalid]
+                      [:envelope-eval "orphan-unknown-defect" :unlisted-defect-tag :allow]]}}
+   {:id "ev-obs-purity-bad"
+    :type :observation-recorded
+    :payload {:kind :core/purity-scan
+              :complete? true
+              :facts [[:core/purity-scan "run-1"]
+                      [:core-module "src/system.lisp"]
+                      [:purity-scan "src/system.lisp" :file-io-primitive]
+                      [:core-module "src/axl.lisp"]
+                      [:purity-scan "src/cli.lisp" :subprocess-primitive]]}}])

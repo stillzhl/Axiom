@@ -327,14 +327,27 @@
     (terpri out)))
 
 (defun show-system (out system report)
-  (let ((aliases (make-hash-table :test #'equal))
-        (missing (items (field report "missing")))
-        (initial (field report "initial"))
-        (claims (items (field system "requirements")))
-        (results (items (field report "requirements"))))
-    (format out "**~A of ~A transitions supplied.** Required start ~A. Candidate start ~A.~%~%"
-            (label (field report "observed")) (label (field report "expected"))
-            (system-text (field system "initial")) (if initial (system-text initial) "unavailable"))
+  (let* ((aliases (make-hash-table :test #'equal))
+         (missing (items (field report "missing")))
+         (initial (field report "initial"))
+         (binding (field report "binding"))
+         (bound-p (axv:kw-is binding nil "bound"))
+         (reason (field report "reason"))
+         (contract (field report "contract-digest"))
+         (subject (field report "subject-digest"))
+         (stale-bound-p (and bound-p (null initial)
+                             (or (axv:kw-is reason nil "stale-contract")
+                                 (axv:kw-is reason nil "stale-subject")
+                                 (axv:kw-is reason nil "missing-subject"))))
+         (claims (items (field system "requirements")))
+         (results (items (field report "requirements"))))
+    (if stale-bound-p
+        (format out "**0 of ~A current transitions checked.** Required start ~A. No current bound model observation was used.~%~%"
+                (label (field report "expected"))
+                (system-text (field system "initial")))
+        (format out "**~A of ~A transitions supplied.** Required start ~A. Candidate start ~A.~%~%"
+                (label (field report "observed")) (label (field report "expected"))
+                (system-text (field system "initial")) (if initial (system-text initial) "unavailable")))
     (show-disagreement out report)
     (when missing
       (format out "~D missing state/input pair~:P. First missing input ~A in ~A.~%~%"
@@ -360,6 +373,12 @@
     (format out "**Model boundary** · The check covers the declared deterministic model, including rules for unreachable states. ")
     (format out "Equal starts and identical transitions imply identical behavior for every finite input sequence. ")
     (format out "Runtime behavior, atomicity and progress need separate evidence.~%~%")
+    (if bound-p
+        (progn
+          (when contract (format out "Contract digest ~A~%" (system-text contract)))
+          (when subject (format out "~%Expected subject ~A~%" (system-text subject)))
+          (format out "~%The controller must authenticate the subject measurement and probe provenance.~%~%"))
+        (format out "**Legacy unbound receipt.** This standalone finite-system model has no contract or subject digest pin. Migrate to `bound-system-gate` and `[contractDigest, subjectDigest, initial, transitions]` to bind model receipts.~%~%"))
     (format out "System digest ~A~%" (system-text (field report "system-digest")))
     (when initial (format out "~%Candidate digest ~A~%" (system-text (field report "model-digest"))))))
 

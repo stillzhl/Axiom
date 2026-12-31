@@ -238,14 +238,44 @@
                           :rows [(json-parse (:text model-blob))]}}]
               [])))
 
+;;; Validate an *inputs* blob map fail-closed before reading any receipt.
+(defn validate-blob-inputs [caller inputs]
+  (if (and (map? inputs)
+           (every? string? (keys inputs))
+           (every? (fn [v] (and (map? v) (string? (:text v))))
+                   (vals inputs)))
+      inputs
+      (error (str caller " expects *inputs* map of string blob names to {:text ...} maps"))))
+
+;;; Standalone bound finite-system gate for migrating from legacy system-gate.
+(defn bound-system-gate [project-id system inputs]
+  (let [checked (validate-blob-inputs "bound-system-gate" inputs)
+        subject (get checked "subject")
+        model (get checked "model")]
+    (defharness project-id
+      :specs [(defspec "system" "r1" :accepted)]
+      :tasks [(deftask "check-system" :spec "system" :scope #{"src/"}
+                :obligations #{"behavior"})]
+      :obligations [(defobligation "behavior" :finite-system
+                      :binding :bound :system system :observation-kind :system/model)]
+      :candidate (if subject
+                   {:contract-digest :auto :source-digest (json-parse (:text subject))}
+                   nil)
+      :events (if model
+                [{:id "model" :type :observation-recorded
+                  :payload {:kind :system/model
+                            :rows [(json-parse (:text model))]}}]
+                []))))
+
 ;;; The controller supplies the review and expected subject independently.
 ;;; Keep both outside the contract so a fresh run cannot change review scope.
 (defn reviewed-system [project-id system campaign inputs refinement]
-  (let [subject (get inputs "subject")
+  (let [checked (validate-blob-inputs "reviewed-system" inputs)
+        subject (get checked "subject")
         checks [(defobligation "review" :contract-review
                   :reviewer (:reviewer campaign) :observation-kind :system/review)
                 (defobligation "behavior" :finite-system
-                  :system system :observation-kind :system/model)
+                  :binding :bound :system system :observation-kind :system/model)
                 (defobligation "histories" :history-suite :model "behavior"
                   :campaign (dissoc campaign :reviewer) :observation-kind :system/runs)]
         obligations (if refinement (conj checks refinement) checks)
@@ -259,10 +289,10 @@
       :obligations obligations
       :candidate (if subject {:contract-digest :auto :source-digest (json-parse (:text subject))} nil)
       :events
-      (for [name (if refinement (conj names "concrete") names) :when (get inputs name)]
+      (for [name (if refinement (conj names "concrete") names) :when (get checked name)]
         {:id name :type :observation-recorded
          :payload {:kind (keyword "system" name)
-                   :rows [(json-parse (:text (get inputs name)))]}}))))
+                   :rows [(json-parse (:text (get checked name)))]}}))))
 
 (defn history-gate [project-id system campaign inputs]
   (reviewed-system project-id system campaign inputs nil))
