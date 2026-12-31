@@ -19,7 +19,8 @@
     "message" (axv:make-ax-str
                (concatenate 'string
                             "axiom {validate|evaluate|status|next} --input SCENARIO.edn"
-                            " | axiom evaluate --input HARNESS.axl [--blob name=path ...] [--format edn|json|markdown]"
+                            " | axiom evaluate --input HARNESS.axl [--blob name=path ...] [--format edn|json|markdown|html]"
+                            " | axiom review --input HARNESS.edn [--blob name=path ...] [--format edn|json|markdown|html]"
                             " | axiom {status|next} --input HARNESS.axl [--blob name=path ...]"
                             " | axiom explain --input PATH [--blob name=path ...] [--decision DECISION_ID]"
                             " | axiom replay --ledger LEDGER.db [--through SEQ]"
@@ -312,6 +313,7 @@
                        ((string= v "edn") (setf fmt :edn))
                        ((string= v "json") (setf fmt :json))
                        ((string= v "markdown") (setf fmt :markdown))
+                       ((string= v "html") (setf fmt :html))
                        (t (return-from extract-format-flag (values nil nil nil))))))
                  (push item rest-args)))
     (values (or fmt :edn) (nreverse rest-args) t)))
@@ -462,6 +464,8 @@
                                                              blob-digests)))
                       ((eq fmt :markdown)
                        (axv:invalid! "Markdown evaluation requires a v2 harness" nil))
+                      ((eq fmt :html)
+                       (axv:invalid! "HTML evaluation requires a v2 harness" nil))
                       (t (axk1:evaluate val))))
                (res (axv:ax-map-get-kw dec "result"))
                (code (cond
@@ -469,9 +473,43 @@
                        ((axv:kw-is res nil "deny") 2)
                        ((axv:kw-is res nil "operational") 5)
                        (t 3))))
-          (if (eq fmt :markdown)
-              (values code (axreview:harness-markdown val dec) t)
-              (values code dec)))))))
+          (cond
+            ((eq fmt :markdown) (values code (axreview:harness-markdown val dec) t))
+            ((eq fmt :html) (values code (axreview:visual-review-html val dec) t))
+            (t (values code dec))))))))
+
+(defun cmd-review (operands fmt)
+  (multiple-value-bind (opts multis ok-p)
+      (parse-multi-flag-pairs operands
+                              '("--input" "--z3" "--require-z3-version" "--timeout-ms" "--max-steps")
+                              :multi-flags '("--blob"))
+    (unless (and ok-p (gethash "--input" opts))
+      (return-from cmd-review (usage)))
+    (let* ((input-path (gethash "--input" opts))
+           (z3-path (gethash "--z3" opts))
+           (req-ver (gethash "--require-z3-version" opts))
+           (tmo (when (gethash "--timeout-ms" opts)
+                  (parse-pos-int-flag! (gethash "--timeout-ms" opts) "--timeout-ms")))
+           (max-steps (when (gethash "--max-steps" opts)
+                        (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
+           (blob-specs (gethash "--blob" multis)))
+      (reject-lisp-source! input-path)
+      (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
+        (let ((val (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps)))
+          (unless (axh:is-v2-harness-p val)
+            (axv:invalid! "Review requires a v2 harness" nil))
+          (let* ((solve-fn (when z3-path
+                             (axh:validate-harness! (axh:bind-auto-digests val))
+                             (build-cli-solve-fn! z3-path req-ver tmo)))
+                 (dec (axh:evaluate-harness val
+                                            :solve-fn solve-fn
+                                            :z3-version req-ver
+                                            :blob-digests (when (plusp (axv:ax-count blob-digests))
+                                                            blob-digests))))
+            (cond
+              ((eq fmt :html) (values 0 (axreview:visual-review-html val dec) t))
+              ((eq fmt :markdown) (values 0 (axreview:review-markdown val dec) t))
+              (t (values 0 (axarch:project-failure-review val dec))))))))))
 
 (defun cmd-report (command operands)
   (multiple-value-bind (opts multis valid)
@@ -1410,12 +1448,16 @@
         (let ((command (first clean-args))
               (operands (rest clean-args)))
           (when (and (eq fmt :markdown)
-                     (not (member command '("evaluate" "prove") :test #'equal)))
-            (axv:invalid! "Markdown is available for evaluate and prove" nil))
+                     (not (member command '("evaluate" "prove" "review") :test #'equal)))
+            (axv:invalid! "Markdown is available for evaluate, prove, and review" nil))
+          (when (and (eq fmt :html)
+                     (not (member command '("evaluate" "review") :test #'equal)))
+            (axv:invalid! "HTML is available for evaluate and review" nil))
           (multiple-value-bind (ex out raw?)
               (cond
                 ((string= command "validate") (cmd-validate operands))
                 ((string= command "evaluate") (cmd-evaluate operands fmt))
+                ((string= command "review") (cmd-review operands fmt))
                 ((string= command "status") (cmd-report :status operands))
                 ((string= command "next") (cmd-report :next operands))
                 ((string= command "explain") (cmd-report :explain operands))
@@ -1452,6 +1494,7 @@
   (multiple-value-bind (exit-code out fmt raw?) (dispatch-command args)
     (let ((rendered (cond
                       ((and raw? (stringp out)) out)
+                      ((eq fmt :html) (axreview:diagnostic-html out))
                       ((eq fmt :markdown) (axreview:diagnostic-markdown out))
                       ((eq fmt :json) (axc:json-str out))
                       (t (axc:edn-str out)))))

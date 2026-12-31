@@ -35,6 +35,8 @@
     "src/system.lisp"
     "src/histories.lisp"
     "src/refinement.lisp"
+    "src/architecture.lisp"
+    "src/faults.lisp"
     "src/review.lisp"
     "src/ingest.lisp"
     "src/ledger.lisp"

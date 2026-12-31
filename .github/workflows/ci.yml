@@ -41,3 +41,5 @@ jobs:
         run: python3 -I test/test_lisp_dsl.py -v
       - name: Run Spec 0020 Define Completeness E2E acceptance suite
         run: python3 -I test/test_define_completeness.py -v
+      - name: Run Spec 0021 Visual Failure Review E2E acceptance suite
+        run: python3 -I test/test_visual_failure_review.py -v

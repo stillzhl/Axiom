@@ -13,7 +13,9 @@
            #:validate-system! #:check
            #:+history-budget+ #:+max-history-length+
            #:plan-histories #:check-histories #:check-review #:digest!
-           #:validate-refinement! #:check-refinement))
+           #:validate-refinement! #:check-refinement
+           #:label! #:single-receipt! #:pair-key #:in-domain!
+           #:transition-outcome #:outcome #:tuple! #:item))
 
 (in-package #:axiom.system)
 

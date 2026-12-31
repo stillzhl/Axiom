@@ -102,6 +102,60 @@ explicit exclusions fail-closed:
   concrete `"premise-witness"` model on live Z3 runs and offline proof evidence
   (formatting zero-variable `{}` witnesses as `` `(no variables)` ``).
 
+### Visual failure review & declarative failure injection (`axiom.dsl`, Spec 0021)
+
+Declare C4 component ownership (`:architecture`) and digest-bound failure
+injection campaigns (`:fault-injection`) alongside your finite system so any
+failed rule or obligation routes directly to the shortest witnessed disagreement,
+responsible component, and relative code pointer — rendered offline as JSON,
+Markdown, or self-contained HTML:
+
+- `(defcomponent id &rest kvs)` — declares a C4 component (`:name`, `:purpose`,
+  `:caller`, `:relationship`, required `:inputs`, optional `:obligations`, and
+  optional `:code` map `{:file :symbol [:lines]}` with safe relative paths and
+  `L<n>` / `L<start>-L<end>` line ranges). Unknown keys or `nil` sequences fail
+  closed.
+- `(defarchitecture &rest kvs)` — declares top-level `:architecture` (`:system`,
+  `:container`, `:components`, optional `:model`), enforcing total, unambiguous
+  input routing against the target `:finite-system` and pinning `:architecture`
+  into `contract/digest` ONLY when present (preserving 100% backward
+  compatibility for contracts without `:architecture`).
+- `(deffault-scenario id &rest kvs)` — declares a `:fault-injection` scenario
+  with closed 8-kind `:fault-kind` (`:wrong-reply`, `:state-corruption`,
+  `:effect-leak`, `:effect-omission`, `:stale-state`, `:crash-recovery`,
+  `:partition`, `:invariant-breach`), `:mode` (`:detect-fault` with non-noop
+  `:expect-fault`, or `:tolerate-fault` with `:expect-recovery` covering
+  `inject-at..N`), `:inputs`, `:inject-at`, and optional `:component` /
+  `:description`.
+- `(deffault-campaign &rest kvs)` — groups `:scenarios` with optional
+  `:require-component-coverage?` (strict boolean; `nil` rejected fail-closed)
+  and `:required-fault-kinds` coverage gates.
+- `(fault-injection-gate project-id system fault-campaign &key architecture inputs)`
+  — constructs a v2 harness binding `:finite-system` (`:binding :bound`) and
+  `:fault-injection` (`:system/faults`), rejecting explicit `nil` on supplied
+  optional keyword arguments.
+- `(visual-fault-gate project-id system architecture fault-campaign &key reviewer history-campaign concrete formal-suite exclusions inputs)`
+  — constructs a full visual-review harness combining `:architecture`,
+  `:finite-system`, `:fault-injection`, optional `:contract-review` (emitting
+  a 2-task `:review-required` DAG whenever `:reviewer` is supplied), optional
+  `:history-suite`, optional `:finite-refinement` (requiring both `:reviewer`
+  and `:history-campaign`), optional `:formal-proof` (omitted from `:json-row`
+  `:blob-bindings`), and optional `:exclusions`.
+
+```sh
+# Evaluate with gate exit codes (0 allow / 2 deny / 3 defer / 4 invalid / 5 operational)
+./scripts/axiom evaluate --input contract.edn --blob subject=subject.json \
+  --blob model=model.json --blob faults=faults.json --format html > review.html
+
+# Read-only visual failure review projection (exits 0 on any valid v2 harness; preserves verdict & decision/id)
+./scripts/axiom review --input contract.edn --blob subject=subject.json \
+  --blob model=model.json --blob faults=faults.json --format json
+./scripts/axiom review --input contract.edn --blob subject=subject.json \
+  --blob model=model.json --blob faults=faults.json --format markdown
+./scripts/axiom review --input contract.edn --blob subject=subject.json \
+  --blob model=model.json --blob faults=faults.json --format html > review.html
+```
+
 ## Build a language for your project
 
 For the legacy `.axl` transition oracle, see the
@@ -130,8 +184,14 @@ AXL reads the supplied text from `(get-in *inputs* ["name" :text])`.
 
 ### Review what was checked
 
-Use `--format markdown` on `evaluate` for a v2 harness or on `prove` for a
-formal declaration or suite. Both keep their normal exit codes. The
+Use `--format markdown` on `evaluate`, `prove`, or `review`, and `--format html`
+on `evaluate` or `review` for a v2 harness. `evaluate` keeps its gate exit codes
+(`0` allow, `2` deny, `3` defer, `4` invalid, `5` operational), while `review`
+exits `0` on any valid v2 harness (preserving exact `verdict` and `decision/id`)
+and fails closed with exit `4` on `.lisp`/`.lsp`/`.cl` sources or v1 scenarios.
+HTML output is strictly self-contained and offline (strict CSP, zero external
+URLs, zero `.innerHTML`, server-side HTML escaping, script-safe JSON escaping,
+and an explicit advisory boundary banner). The
 [worked example](../examples/project-dsl/README.md#review-the-proof) includes
 a short argument for each branch of a worker pool update.
 
@@ -141,6 +201,13 @@ a short argument for each branch of a worker pool update.
   and `## Bounded observations` (with an explicit scope banner and per-obligation
   evidence-class badge, plus `Evaluated over observed trace facts only.` under
   `## Trace invariants`).
+- **Visual C4 architecture, shortest witnessed failures & fault injection:**
+  Harnesses declaring `:architecture` or `:fault-injection` render
+  `## C4 Architecture` (with synthetic sequential Mermaid IDs `U0..Uk`/`C0..Cm`
+  and `show-aliases`), `## Shortest witnessed failures` (deterministic BFS
+  shortest reachability path or failing prefix with expected-vs-actual diffs,
+  `inject-at` markers, responsible C4 component, and relative code pointer), and
+  per-scenario `:fault-injection` summaries under `## Bounded observations`.
 - **Assumptions, premise witnesses, model invariants, and exclusions:** Formal
   proofs display declared `:assumptions` and `- **Premise witness**` (distinct
   from `:witness`'s `- **One possible case**`) for both live runs and verified
@@ -185,6 +252,12 @@ The Common Lisp runtime strictly enforces Axiom's trust split:
   - `logic.lisp`: Kleene $K_3$ 3-valued stratified Datalog engine.
   - `system.lisp`: finite deterministic model comparison and trace replay.
   - `histories.lisp` and `refinement.lisp` check observed runs, fault controls and reachable concrete transitions.
+  - `architecture.lisp` and `faults.lisp`: pure declarative C4 architecture
+    validation, deterministic BFS shortest witnessed disagreement & component
+    routing (`project-failure-review`), and digest-bound `:fault-injection`
+    campaign evaluation (`check-fault-injection`).
+  - `review.lisp`: pure enhanced Markdown (`harness-markdown`, `review-markdown`)
+    and self-contained offline HTML (`visual-review-html`, `diagnostic-html`).
   - `harness.lisp`: `:schema/version 2` validator, pure declarative
     `:blob-bindings` validator/resolver, `:auto` digest binding, claim
     quarantine, obligation evaluator, counterexample explainer, query engine,
@@ -192,15 +265,16 @@ The Common Lisp runtime strictly enforces Axiom's trust split:
     (`lang-spec`, including structured `:axl-deprecation` metadata).
   - `git.lisp`, `runner.lisp`, `github.lisp`, `policy.lisp`, `capability.lisp`,
     `gate.lisp`, `ledger.lisp`, `execute.lisp`: pure Spec `0002`–`0006` kernel
-    modules (protecting `src/dsl.lisp`, `scripts/axiom-dsl-emit`, `src/axl.lisp`,
-    and `stdlib/prelude.axl` in `+kernel-paths+`).
+    modules (protecting `src/architecture.lisp`, `src/faults.lisp`, `src/dsl.lisp`,
+    `scripts/axiom-dsl-emit`, `src/axl.lisp`, and `stdlib/prelude.axl` in
+    `+kernel-paths+`).
 - **Explicit adapters & CLI (`src/adapters/*.lisp`, `src/supervisor.lisp`, `src/cli.lisp`)**:
   - Symlink-safe filesystem primitives (`lstat`/`readlink`), bounded dual-stream
     subprocesses with `SIGKILL` deadlines, thin `sb-alien` FFI bindings to
     `libsqlite3.so.0` (WAL + `BEGIN IMMEDIATE` leases/outbox + forward schema
     migrations `v1..v5`), GET-only `curl` GitHub observer, isolated worktrees,
-    process supervisor, and CLI (`0`/`2`/`3`/`4`/`5`, `--format edn|json`,
-    failing closed with exit `4` on `.lisp`/`.lsp`/`.cl` paths or symlinks).
+    process supervisor, and CLI (`0`/`2`/`3`/`4`/`5`, `--format edn|json|markdown|html`,
+    `review`, failing closed with exit `4` on `.lisp`/`.lsp`/`.cl` paths or symlinks).
 
 ## `.axl` Language Reference *(Deprecated — Transition Oracle)*
 
@@ -234,7 +308,7 @@ Introspect the live schema, forms, bounds, and `:axl-deprecation` status directl
 - `(defspec id revision status & kvs)` — declares a versioned specification
   unit (`:verified`, `:draft`, etc.).
 - `(defobligation id kind & kvs)` — declares a requirement under one of the
-  **13 obligation kinds**:
+  **14 obligation kinds**:
   1. `:test-suite` — bounded unit/integration test suite run evidence.
   2. `:simulation` — deterministic simulation suite profile & pass count.
   3. `:property` — property-based / fuzzing campaign evidence.
@@ -254,6 +328,9 @@ Introspect the live schema, forms, bounds, and `:axl-deprecation` status directl
       with a referenced finite system.
   13. `:finite-refinement` — check the start, replies and projected successors
       across every reachable concrete state of that system.
+  14. `:fault-injection` — digest-bound declarative failure injection campaign
+      checking healthy baselines, negative-control fault detection, and
+      fault-tolerance recovery against a referenced finite system.
 - `(defproof id & opts)`, `(defwitness id & opts)` and `(defmutant id & opts)`
   declare a property to prove, a reachable example or a deliberately false
   property. Group them with `(defformal-suite id :declarations [...])`.

@@ -97,13 +97,36 @@
    #:classify-query-outcome #:aggregate-verdicts #:evaluate-suite
    #:verify-proof-evidence))
 
+(defpackage #:axiom.architecture
+  (:nicknames #:axarch)
+  (:use #:cl)
+  (:export
+   #:+max-components+ #:+max-arch-label-length+ #:+max-arch-text-length+
+   #:+max-code-path-length+ #:+max-component-obligations+
+   #:architecture-shape! #:arch-system-shape! #:arch-container-shape!
+   #:arch-component-shape! #:arch-code-shape!
+   #:arch-index-p #:arch-index-by-id #:arch-index-by-name
+   #:arch-index-owner-by-input #:arch-index-components-by-ob
+   #:arch-index-components #:arch-index-component-ids #:arch-index-target-model
+   #:arch-owner-id-for-input #:arch-component-exists-p
+   #:validate-architecture! #:project-failure-review))
+
+(defpackage #:axiom.faults
+  (:nicknames #:axfault)
+  (:use #:cl)
+  (:export
+   #:+max-fault-scenarios+ #:+max-fault-steps-per-scenario+ #:+max-fault-campaign-steps+
+   #:+fault-kinds+ #:+fault-modes+
+   #:fault-campaign-shape! #:fault-scenario-shape!
+   #:validate-fault-campaign! #:check-fault-injection))
+
 (defpackage #:axiom.harness
   (:nicknames #:axh)
   (:use #:cl)
   (:export
    #:+schema-version-2+
    #:obligation-kinds-catalog #:truth-values-catalog #:scaffold-templates-catalog
-   #:is-v2-harness-p #:bind-auto-digests #:validate-harness!
+   #:is-v2-harness-p #:canonical-contract-basis #:bind-auto-digests #:validate-harness!
    #:validate-blob-bindings! #:resolve-blob-bindings!
    #:evaluate-harness #:status-harness #:next-harness #:explain-harness
    #:query-harness #:lower-harness-to-v1 #:scaffold-template #:lang-spec-value
@@ -112,7 +135,9 @@
 (defpackage #:axiom.review
   (:nicknames #:axreview)
   (:use #:cl)
-  (:export #:harness-markdown #:proof-markdown #:diagnostic-markdown))
+  (:export
+   #:harness-markdown #:proof-markdown #:diagnostic-markdown
+   #:review-markdown #:visual-review-html #:diagnostic-html))
 
 (defpackage #:axiom.dsl
   (:nicknames #:axdsl)
@@ -133,7 +158,9 @@
    #:responds #:rejects #:performs #:on-state #:must-run #:must-not-run
    #:defsystem #:defcompleteness #:defsystem-invariant
    #:rejections-preserve-state #:rejections-have-no-effects #:defexclusion
+   #:defcomponent #:defarchitecture #:deffault-scenario #:deffault-campaign
    #:system-gate #:bound-system-gate #:history-gate #:refinement-gate
+   #:fault-injection-gate #:visual-fault-gate
    #:emit-edn #:emit-json #:contract-digest #:inspect-markdown))
 
 (defpackage #:axiom.dsl.user

@@ -243,7 +243,7 @@
                     (format nil "Forbidden pattern ~S in adapters/github.lisp" forbidden))))
   ;; Verify pure core modules never import socket/network/process/file primitives
   (dolist (core-mod '("value.lisp" "canonical.lisp" "reader.lisp" "kernel-v1.lisp"
-                      "axl.lisp" "logic.lisp" "relation.lisp" "smt.lisp" "system.lisp" "histories.lisp" "refinement.lisp" "harness.lisp" "review.lisp"
+                      "axl.lisp" "logic.lisp" "relation.lisp" "smt.lisp" "system.lisp" "histories.lisp" "refinement.lisp" "architecture.lisp" "faults.lisp" "harness.lisp" "review.lisp"
                       "ingest.lisp" "git.lisp" "runner.lisp"
                       "github.lisp" "policy.lisp" "capability.lisp" "gate.lisp"
                       "ledger.lisp" "execute.lisp"))
@@ -251,8 +251,8 @@
       (dolist (forbidden '("sb-ext:run-program" "sb-alien:" "sb-bsd-sockets" "sb-posix:" "(eval " "cl:eval"))
         (assert-false (search forbidden src :test #'char-equal)
                       (format nil "Forbidden ~S in pure core ~A" forbidden core-mod)))))
-  ;; Spec 0012 stricter static purity checks for relation.lisp and smt.lisp
-  (dolist (strict-mod '("relation.lisp" "smt.lisp" "system.lisp" "histories.lisp" "refinement.lisp"))
+  ;; Spec 0012/0021 stricter static purity checks for strict pure core modules
+  (dolist (strict-mod '("relation.lisp" "smt.lisp" "system.lisp" "histories.lisp" "refinement.lisp" "architecture.lisp" "faults.lisp"))
     (let ((src (strip-lisp-comments (read-file-utf8 (concatenate 'string (source-root-prefix) strict-mod)))))
       (dolist (forbidden '("with-open-file" "(open " "probe-file" "delete-file"
                            "(load " "uiop:" "sb-ext:" "intern"))
@@ -262,8 +262,8 @@
       (when (search "read-from-string" src :test #'char-equal)
         (assert-true (search "(*read-eval* nil)" src :test #'char-equal)
                      (format nil "Unguarded read-from-string in ~A" strict-mod)))))
-  ;; Verify axiom.relation, axiom.smt, and axiom.system packages :use only #:cl (live image + source defpackage)
-  (dolist (pkg-name '("AXIOM.RELATION" "AXIOM.SMT" "AXIOM.SYSTEM"))
+  ;; Verify pure core packages :use only #:cl (live image + source defpackage)
+  (dolist (pkg-name '("AXIOM.RELATION" "AXIOM.SMT" "AXIOM.SYSTEM" "AXIOM.ARCHITECTURE" "AXIOM.FAULTS"))
     (let ((pkg (find-package pkg-name)))
       (assert-true pkg (format nil "Package ~A not defined" pkg-name))
       (assert-equal '("COMMON-LISP")
@@ -288,5 +288,5 @@
                                    (= (length (cdr use-clause)) 1)
                                    (string-equal (string (second use-clause)) "CL"))
                               (format nil "defpackage ~A in ~A must have (:use #:cl) only" target rel-file)))))))
-    (check-defpackage-use-cl "packages.lisp" '("axiom.relation" "axiom.smt"))
+    (check-defpackage-use-cl "packages.lisp" '("axiom.relation" "axiom.smt" "axiom.architecture" "axiom.faults"))
     (check-defpackage-use-cl "system.lisp" '("axiom.system"))))

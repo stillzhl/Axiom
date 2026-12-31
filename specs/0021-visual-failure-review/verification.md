@@ -1,6 +1,6 @@
 # 0021 — Verification Record
 
-Status: **T1 pre-implementation spec and native Common Lisp / Canonical EDN models authored by `gemini-4-neon-high` (`:neon`, worker `spec0021-author`) and independently APPROVED in Round 2 by `carbon-reviewer-0021` (`gemini-4-carbon-high`, `:carbon`, board post `#56`); `T2`–`T4` implementation authorized and in progress.**
+Status: **T1 pre-implementation spec and native Common Lisp / Canonical EDN models authored by `gemini-4-neon-high` (`:neon`, worker `spec0021-author`) and independently APPROVED in Round 2 by `carbon-reviewer-0021` (`gemini-4-carbon-high`, `:carbon`, board post `#56`); `T2`–`T4` implemented, verified locally (`AXIOM_REQUIRE_Z3=1 ./scripts/check` exit `0`), and independently audited (`PASS_WITH_MINOR_NOTES`, `0 P0`, `0 P1`) by `impl-verifier-0021` (`gemini-4-carbon-high`, `:carbon`, `#64`); ready for remote GitHub Actions CI & merge.**
 
 ## T1 Pre-Implementation Modeling & Documentation (2026-12-31)
 
@@ -67,6 +67,25 @@ Status: **T1 pre-implementation spec and native Common Lisp / Canonical EDN mode
   - Stage 1 exit `3` (`:defer`, `next` eligible `["T2-architecture-and-faults"]`), Stage 2 exit `2` (`:deny`, `120/120` `47 r-* + 73 m-*` Horn rules verified firing via `axiom query`), Stage 3 exit `0` (`:allow`, `agent-gate` `"approve"`).
   - **`537/537` Stage-3 red-team probes blocked (`0` false accepts):** `78/78` single-fact drops + `448/448` per-argument & predicate-head mutations + `11/11` targeted co-existence/rule-head-spoof/evidence-tampering attacks.
 
-## T2–T4 Implementation & Verification
+## T2–T4 Implementation & Verification (2026-12-31)
 
-- **Status:** In progress following Round-2 independent cross-family approval (`#56`).
+- **T2 (Pure Architecture & Declarative Failure Injection Kernel):** Implemented `src/architecture.lisp` (`#:axiom.architecture` / `#:axarch`) and `src/faults.lisp` (`#:axiom.faults` / `#:axfault`), registered across `src/packages.lisp`, `build.lisp`, `test/test-helper.lisp`, `scripts/axiom-dsl-emit`, `scripts/check-ledger-helper.lisp`, `src/execute.lisp` (`+kernel-paths+`), and `test/spec-0004-github-test.lisp`; integrated into `src/harness.lisp` and `src/system.lisp`; covered by `test/spec-0021-arch-faults-test.lisp`.
+- **T3 (Common Lisp DSL Verbs, CLI `review` / `--format html`, Self-Contained Offline HTML & Enhanced Markdown):** Implemented `defcomponent`, `defarchitecture`, `deffault-scenario`, `deffault-campaign`, `fault-injection-gate`, and `visual-fault-gate` in `src/dsl.lisp`; implemented pure offline `visual-review-html`, `diagnostic-html`, `review-markdown`, and enhanced `harness-markdown` in `src/review.lisp`; wired `evaluate --format html` and read-only `review` in `src/cli.lisp`; documented in `docs/meta-harness.md`; covered by `test/spec-0021-dsl-review-test.lisp`.
+- **T4 (Runnable Example, E2E Acceptance Suite & CI Gate Wiring):**
+  - Authored consumer-neutral runnable example [`examples/visual-failure-review/contracts/failover_service.lisp`](../../examples/visual-failure-review/contracts/failover_service.lisp) and deterministic offline probe [`examples/visual-failure-review/contracts/probe.py`](../../examples/visual-failure-review/contracts/probe.py) (`healthy`, `--broken-promotion`, `--surviving-fault`, `--trailing-fault-mismatch`, `--recovery-failed`, `--effect-leak`, `--stale-receipt`, `--missing-baseline`), and added runnable walkthrough to [`examples/visual-failure-review/README.md`](../../examples/visual-failure-review/README.md).
+  - Authored [`test/test_visual_failure_review.py`](../../test/test_visual_failure_review.py) (`11/11` E2E unittest methods passing) covering the runnable failover example, BFS shortest replay + unreachable-state direct replay + C4 component/code routing, `:architecture` static validation & conditional `contract/digest` pinning, all 8 `:fault-injection` kinds & static/runtime contracts (including pre-staleness 4-tuple stale receipt against 5-tuple `:effects`), offline HTML CSP/advisory/JSON-escaping/zero-`innerHTML`/zero-external-URL & XSS/Mermaid escaping, `axiom review` `.lisp`/symlink non-execution before `load-blobs!`, `--format html` guards, `lang-spec`, and CL DSL fail-closed `nil` `&key` guards via `axiom-dsl-emit`.
+  - Wired Spec 0021 static purity (`9` core modules + `:use #:cl`), `test/test_visual_failure_review.py`, verbatim `defspec0021-harness` + live `./scripts/axiom-dsl-emit` re-emission parity, `01`/`02`/`03` CLI gates, and `11/11` Stage-3 mutation probes into [`scripts/check`](../../scripts/check), and added `test/test_visual_failure_review.py` to `verify-macos` in [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml).
+- **Local Verification Results (2026-12-31):**
+  - `AXIOM_REQUIRE_Z3=1 ./scripts/check` — **exit `0`** (pinned live Z3 `4.8.12`):
+    - Common Lisp suite (`./scripts/sbcl --script test/run-tests.lisp`): **`122` passed, `0` failed (`3,371` assertions)**.
+    - Python E2E & unit suites: **`112/112` tests passed** (`11/11` in `test/test_visual_failure_review.py`, `101/101` across Spec `0011`–`0020` suites) plus `1,527` refinement oracle cases and `68,544` legacy + `612` bound oracle cases.
+    - Spec 0021 static purity (`9` core modules + `:use #:cl`): passed.
+    - Spec 0021 CL/EDN meta-harness gates (`defspec0021-harness` verbatim parity, `./scripts/axiom-dsl-emit` byte-for-byte parity on `01`/`02`/`03.edn`, `defer=3/next`, `deny=2`, `allow=0/approve`, `11/11` Stage-3 mutation probes): passed.
+  - Simulated macOS Z3-free `PATH`: `python3 -I test/test_visual_failure_review.py -v` exited **`0`** when `AXIOM_REQUIRE_Z3` is unset, and failed closed (**exit `1`**) when `AXIOM_REQUIRE_Z3=1`.
+
+## Independent Post-Implementation Audit (`impl-verifier-0021`, `gemini-4-carbon-high`, `:carbon`, `#64`)
+
+- **Auditor:** `impl-verifier-0021` pinned to **`gemini-4-carbon-high`** (distinct model family `:carbon`, strictly read-only, board post `#64`).
+- **Verdict:** **`PASS_WITH_MINOR_NOTES`** (`0 P0`, `0 P1`, `2` non-blocking `P2` notes: optional multi-model `:fault-injection` advisory routing tightening when two `:finite-system` obligations share input names, and cleaning untracked `test/__pycache__/` before committing).
+- **Independent verification & red-team summary:** audited all 19 modified and 7 added files, confirmed `AXIOM_REQUIRE_Z3=1 ./scripts/check` (`exit 0`, `122/122` CL tests / `3,371` assertions, `112/112` Python tests, `9`-module pure `:use #:cl` scans), verified C4 `:architecture` 64/65 component bounds, `:code` boundaries, diamond-graph BFS tie-breaking, unreachable-state direct replay, `requirement-violated` diffs, all 8 `:fault-injection` kinds & 32/4096 step budgets, Option-A `:detect-fault` post-fault state-branching trailing-step checks, `:tolerate-fault` continuity, pre-staleness 4-tuple `:stale-contract`, two-pass `validate-harness!` ordering, HTML CSP/advisory/JSON escaping/zero-`innerHTML`/zero-external-URL, synthetic Mermaid IDs, 2-hop `.lisp` symlink rejection before `load-blobs!`, and simulated macOS Z3-free `PATH`.
+- **Remote CI / Merge:** Pushed for GitHub Actions Ubuntu + macOS CI and merge upon green CI per owner authorization.
