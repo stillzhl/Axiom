@@ -201,7 +201,7 @@
      (when (or (< (length tok) 2) (char= (char tok 1) #\:))
        (axv:invalid! "Invalid EDN syntax" nil))
      (let ((body (subseq tok 1)))
-       (unless (valid-kw-or-sym-part-p body)
+       (unless (or (string= body "/") (valid-kw-or-sym-part-p body))
          (axv:invalid! "Invalid EDN syntax" nil))
        (axv:kw body)))
     ((or (digit-char-p (char tok 0))

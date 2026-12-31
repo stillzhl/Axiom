@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# Authoring-time emitter for reviewed Common Lisp (axiom.dsl) contracts.
+# TRUST BOUNDARY: This script executes host Common Lisp inside --input.
+# Run ONLY on reviewed, protected contract revisions — NEVER on untrusted PRs.
+# Candidate evidence enters offline evaluation strictly via --blob flags on
+# the standalone `axiom` binary (which never executes host Lisp).
+set -euo pipefail
+
+if locale -a 2>/dev/null | grep -Eqi '^c\.utf-?8$'; then
+  export LC_ALL=C.UTF-8
+else
+  export LC_ALL=en_US.UTF-8
+fi
+
+if ! command -v sbcl >/dev/null 2>&1; then
+  printf 'axiom-dsl-emit: sbcl not found on PATH; install SBCL\n' >&2
+  exit 5
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="${AXIOM_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+
+LOAD_REQUIRES='
+(let ((*standard-output* (make-broadcast-stream))
+      (*load-verbose* nil)
+      (*load-print* nil)
+      (*compile-verbose* nil)
+      (*compile-print* nil))
+  (handler-bind ((warning (function muffle-warning)))
+    (require :sb-posix)
+    (require :uiop)))
+'
+
+LOAD_MODULES='
+(let* ((root-env (uiop:getenv "AXIOM_ROOT"))
+       (root-dir (uiop:ensure-directory-pathname (or root-env (truename "."))))
+       (*standard-output* (make-broadcast-stream))
+       (*load-verbose* nil)
+       (*load-print* nil)
+       (*compile-verbose* nil)
+       (*compile-print* nil))
+  (handler-case
+      (handler-bind ((warning (function muffle-warning)))
+        (dolist (rel (list "src/packages.lisp"
+                           "src/value.lisp"
+                           "src/canonical.lisp"
+                           "src/reader.lisp"
+                           "src/adapters/fs.lisp"
+                           "src/kernel-v1.lisp"
+                           "src/logic.lisp"
+                           "src/relation.lisp"
+                           "src/smt.lisp"
+                           "src/axl.lisp"
+                           "src/system.lisp"
+                           "src/histories.lisp"
+                           "src/refinement.lisp"
+                           "src/harness.lisp"
+                           "src/dsl.lisp"))
+          (load (merge-pathnames rel root-dir) :verbose nil :print nil)))
+    (error (e)
+      (format *error-output* "axiom-dsl-emit: failed to load Axiom modules: ~A~%" e)
+      (finish-output *error-output*)
+      (sb-ext:exit :code 5))))
+'
+
+RUN_EMITTER='
+(let ((real-stdout *standard-output*)
+      (max-bytes 4194304))
+  (labels
+      ((fail (code msg)
+         (format *error-output* "axiom-dsl-emit: ~A~%" msg)
+         (finish-output *error-output*)
+         (sb-ext:exit :code code))
+       (usage-fail (msg)
+         (fail 4 (format nil "~A~%Usage: axiom-dsl-emit --input FILE.lisp [--blob name=path ...] [--format edn|json|markdown] [--output PATH]" msg)))
+       (read-bounded-regular-bytes (path label)
+         (let ((kind (axfs:lstat-kind path)))
+           (unless kind
+             (fail 5 (format nil "~A file does not exist: ~A" label path)))
+           (unless (or (eq kind :regular)
+                       (and (eq kind :symlink)
+                            (ignore-errors
+                              (sb-posix:s-isreg (sb-posix:stat-mode (sb-posix:stat path))))))
+             (fail 4 (format nil "~A path is not a regular file: ~A" label path))))
+         (let ((buf (make-array (1+ max-bytes) :element-type (quote (unsigned-byte 8))))
+               (n 0))
+           (handler-case
+               (with-open-file (st (sb-ext:parse-native-namestring path)
+                                   :direction :input
+                                   :element-type (quote (unsigned-byte 8)))
+                 (setf n (read-sequence buf st)))
+             (error (e)
+               (fail 5 (format nil "Cannot read ~A file ~A: ~A" label path e))))
+           (when (> n max-bytes)
+             (fail 4 (format nil "~A byte limit exceeded (max ~D bytes): ~A" label max-bytes path)))
+           (subseq buf 0 n)))
+       (parse-cli (args)
+         (let ((input-path nil)
+               (output-path nil)
+               (fmt nil)
+               (blob-specs nil)
+               (cur args))
+           (loop while cur
+                 for flag = (pop cur)
+                 do (cond
+                      ((string= flag "--input")
+                       (when input-path
+                         (usage-fail "Duplicate --input flag"))
+                       (when (null cur)
+                         (usage-fail "Missing value for --input"))
+                       (let ((v (pop cur)))
+                         (when (axv:str-blank-p v)
+                           (usage-fail "Blank --input path"))
+                         (setf input-path v)))
+                      ((string= flag "--output")
+                       (when output-path
+                         (usage-fail "Duplicate --output flag"))
+                       (when (null cur)
+                         (usage-fail "Missing value for --output"))
+                       (let ((v (pop cur)))
+                         (when (or (axv:str-blank-p v)
+                                   (char= (char v (1- (length v))) #\/))
+                           (usage-fail "Invalid --output path"))
+                         (setf output-path v)))
+                      ((string= flag "--format")
+                       (when fmt
+                         (usage-fail "Duplicate --format flag"))
+                       (when (null cur)
+                         (usage-fail "Missing value for --format"))
+                       (let ((v (pop cur)))
+                         (cond
+                           ((string= v "edn") (setf fmt :edn))
+                           ((string= v "json") (setf fmt :json))
+                           ((string= v "markdown") (setf fmt :markdown))
+                           (t (usage-fail (format nil "Unsupported --format: ~A" v))))))
+                      ((string= flag "--blob")
+                       (when (null cur)
+                         (usage-fail "Missing value for --blob"))
+                       (push (pop cur) blob-specs))
+                      (t
+                       (usage-fail (format nil "Unknown argument: ~A" flag)))))
+           (unless input-path
+             (usage-fail "Missing required --input PATH"))
+           (values input-path output-path (or fmt :edn) (nreverse blob-specs))))
+       (load-cli-blobs (blob-specs)
+         (let ((seen nil)
+               (input-pairs nil))
+           (dolist (spec blob-specs)
+             (let ((pos (and (stringp spec) (position #\= spec))))
+               (unless (and pos (> pos 0) (< (1+ pos) (length spec)))
+                 (fail 4 (format nil "Malformed --blob argument (expected name=path): ~A" spec)))
+               (let ((name (subseq spec 0 pos))
+                     (path (subseq spec (1+ pos))))
+                 (when (or (axv:str-blank-p name) (axv:str-blank-p path))
+                   (fail 4 (format nil "Malformed --blob argument (blank name or path): ~A" spec)))
+                 (when (member name seen :test (function string=))
+                   (fail 4 (format nil "Duplicate --blob name: ~A" name)))
+                 (push name seen)
+                 (let* ((bytes (read-bounded-regular-bytes path "Blob"))
+                        (digest (axc:sha256-bytes bytes))
+                        (text (axr:decode-strict-utf8! bytes))
+                        (name-ax (axv:make-ax-str name)))
+                   (push (cons name-ax
+                               (axv:ax-map-of "text" (axv:make-ax-str text)
+                                              "sha256" (axv:make-ax-str digest)))
+                         input-pairs)))))
+           (axv:pairs->ax-map
+            (sort input-pairs (function axc:utf16<)
+                  :key (lambda (p) (axv:ax-str-val (car p)))))))
+       (path-dirname (p)
+         (let ((pos (position #\/ p :from-end t)))
+           (cond
+             ((null pos) ".")
+             ((zerop pos) "/")
+             (t (subseq p 0 pos)))))
+       (check-output-target (output-path)
+         (let ((kind (axfs:lstat-kind output-path)))
+           (when (eq kind :symlink)
+             (fail 4 (format nil "Refusing to write --output to symlink: ~A" output-path)))
+           (when (and kind (not (eq kind :regular)))
+             (fail 4 (format nil "Refusing to write --output to non-regular path: ~A" output-path)))))
+       (write-output-atomic (output-path rendered)
+         (check-output-target output-path)
+         (let* ((dir (path-dirname output-path))
+                (dir-prefix (if (string= dir "/") "" (string-right-trim "/" dir)))
+                (octets (axc:utf8-encode rendered))
+                (pid (sb-posix:getpid))
+                (tmp-path nil)
+                (fd nil)
+                (committed nil))
+           (unless (ignore-errors (sb-posix:s-isdir (sb-posix:stat-mode (sb-posix:stat dir))))
+             (ensure-directories-exist
+              (sb-ext:parse-native-namestring
+               (concatenate (quote string) dir-prefix "/")
+               nil *default-pathname-defaults* :as-directory t)))
+           (unwind-protect
+                (progn
+                  (loop for attempt from 0 below 100
+                        for candidate = (format nil "~A/.axiom-dsl-emit.~D.~D.~D.tmp"
+                                                dir-prefix pid (get-internal-real-time) attempt)
+                        do (handler-case
+                               (progn
+                                 (setf fd (sb-posix:open candidate
+                                                         (logior sb-posix:o-wronly
+                                                                 sb-posix:o-creat
+                                                                 sb-posix:o-excl)
+                                                         #o644)
+                                       tmp-path candidate)
+                                 (return))
+                             (sb-posix:syscall-error (e)
+                               (unless (= (sb-posix:syscall-errno e) sb-posix:eexist)
+                                 (fail 5 (format nil "Cannot create temp output file ~A: ~A" candidate e)))))
+                        finally (fail 5 "Exhausted temporary output file attempts"))
+                  (let ((stream (sb-sys:make-fd-stream fd
+                                                       :output t
+                                                       :element-type (quote (unsigned-byte 8))
+                                                       :auto-close t)))
+                    (setf fd nil)
+                    (unwind-protect
+                         (progn
+                           (write-sequence octets stream)
+                           (finish-output stream))
+                      (close stream)))
+                  (check-output-target output-path)
+                  (sb-posix:rename tmp-path output-path)
+                  (setf committed t))
+             (when fd
+               (ignore-errors (sb-posix:close fd)))
+             (when (and tmp-path (not committed))
+               (ignore-errors (sb-posix:unlink tmp-path)))))))
+    (sb-ext:disable-debugger)
+    (handler-case
+        (multiple-value-bind (input-path output-path fmt blob-specs)
+            (parse-cli (rest sb-ext:*posix-argv*))
+          (when output-path
+            (check-output-target output-path))
+          (let* ((input-bytes (read-bounded-regular-bytes input-path "Input"))
+                 (source-text (axr:decode-strict-utf8! input-bytes))
+                 (inputs-map (load-cli-blobs blob-specs))
+                 (blobs-supplied-p (not (null blob-specs)))
+                 (user-pkg (or (find-package "AXIOM.DSL.USER")
+                               (make-package "AXIOM.DSL.USER"
+                                             :use (list "CL" "AXIOM.DSL"))))
+                 (eof-sentinel (gensym "EOF"))
+                 ;; Read ALL top-level forms upfront under (*read-eval* nil) and a clean
+                 ;; standard readtable BEFORE evaluating form 1.
+                 (forms
+                   (let ((*read-eval* nil)
+                         (*readtable* (copy-readtable nil))
+                         (*package* user-pkg))
+                     (with-input-from-string (in source-text)
+                       (loop for form = (read in nil eof-sentinel)
+                             until (eq form eof-sentinel)
+                             collect form)))))
+            (when (null forms)
+              (fail 4 (format nil "Input file contains no Common Lisp forms: ~A" input-path)))
+            (let ((val nil))
+              (let ((*standard-output* *error-output*)
+                    (*package* user-pkg)
+                    (axdsl:*inputs* inputs-map)
+                    (axdsl:*blobs-supplied-p* blobs-supplied-p))
+                (dolist (form forms)
+                  (setf val (eval form))))
+              ;; Validate strict Canonical v1 data and (for v2 harnesses) both static
+              ;; :blob-bindings and post-resolution validity WITHOUT mutating val.
+              (axv:check-strict-data! val)
+              (when (axh:is-v2-harness-p val)
+                (axh:validate-harness! (axh:bind-auto-digests val))
+                (axh:validate-harness!
+                 (axh:bind-auto-digests
+                  (axh:resolve-blob-bindings! val (axv:ax-map-of)))))
+              (let* ((raw-rendered
+                       (ecase fmt
+                         (:edn (axdsl:emit-edn val))
+                         (:json (axdsl:emit-json val))
+                         (:markdown (axdsl:inspect-markdown source-text val
+                                                            :source-path input-path))))
+                     (rendered
+                       (if (and (plusp (length raw-rendered))
+                                (char= (char raw-rendered (1- (length raw-rendered))) #\Newline))
+                           raw-rendered
+                           (concatenate (quote string) raw-rendered (string #\Newline)))))
+                (if output-path
+                    (write-output-atomic output-path rendered)
+                    (progn
+                      (write-string rendered real-stdout)
+                      (finish-output real-stdout)))
+                (sb-ext:exit :code 0)))))
+      (axv:axiom-error (e)
+        (let ((code (if (eq (axv:axiom-error-kind e) :invalid) 4 5)))
+          (fail code (axv:axiom-error-message e))))
+      (reader-error (e)
+        (fail 4 (format nil "Reader error: ~A" e)))
+      (error (e)
+        (fail 4 (format nil "Emission failed: ~A" e))))))
+'
+
+exec env AXIOM_ROOT="$ROOT" sbcl \
+  --noinform --no-sysinit --no-userinit --non-interactive \
+  --eval "$LOAD_REQUIRES" \
+  --eval "$LOAD_MODULES" \
+  --eval "$RUN_EMITTER" \
+  --end-toplevel-options "$@"

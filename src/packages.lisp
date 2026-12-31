@@ -104,6 +104,7 @@
    #:+schema-version-2+
    #:obligation-kinds-catalog #:truth-values-catalog #:scaffold-templates-catalog
    #:is-v2-harness-p #:bind-auto-digests #:validate-harness!
+   #:validate-blob-bindings! #:resolve-blob-bindings!
    #:evaluate-harness #:status-harness #:next-harness #:explain-harness
    #:query-harness #:lower-harness-to-v1 #:scaffold-template #:lang-spec-value
    #:project-agent-gate))
@@ -112,6 +113,29 @@
   (:nicknames #:axreview)
   (:use #:cl)
   (:export #:harness-markdown #:proof-markdown #:diagnostic-markdown))
+
+(defpackage #:axiom.dsl
+  (:nicknames #:axdsl)
+  (:use #:cl)
+  (:export
+   #:*inputs* #:*blobs-supplied-p*
+   #:+ax-nil+ #:+ax-true+ #:+ax-false+
+   #:->ax #:bool #:kw #:sym #:vec #:lst #:set-of #:dict
+   #:blob-get #:blob-text #:validate-blob-inputs #:json-parse #:dsl-error
+   #:ax-get #:ax-keys #:ax-vals #:ax-contains? #:ax-items #:ax-count
+   #:ax-truthy? #:ax-str #:ax-string-val #:ax-int-val
+   #:ax-vec? #:ax-map? #:ax-set? #:ax-str? #:ax-int? #:ax-nil? #:ax-equal?
+   #:ax-assoc #:ax-dissoc #:ax-merge #:ax-into #:ax-concat
+   #:defspec #:deftask #:defobligation #:defgate #:defharness
+   #:deffault-matrix #:lower-v1-scenario
+   #:defrelation #:defproof #:defwitness #:defmutant #:defformal-suite
+   #:defrule #:definvariant
+   #:responds #:rejects #:on-state #:must-run #:must-not-run
+   #:defsystem #:system-gate #:bound-system-gate #:history-gate #:refinement-gate
+   #:emit-edn #:emit-json #:contract-digest #:inspect-markdown))
+
+(defpackage #:axiom.dsl.user
+  (:use #:cl #:axiom.dsl))
 
 (defpackage #:axiom.ingest
   (:nicknames #:axing)

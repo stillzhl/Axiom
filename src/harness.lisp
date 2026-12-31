@@ -191,7 +191,7 @@
 (defparameter +allowed-harness-top-keys+
   '("schema/version" "project/id" "specs" "tasks" "obligations"
     "rules" "invariants" "gates" "events" "required-observations"
-    "policy" "candidate" "changes" "task" "now" "facts"))
+    "policy" "candidate" "changes" "task" "now" "facts" "blob-bindings"))
 
 (axv:defschema finite-obligation-shape! "finite-system obligation"
     ("id" "kind" "system" "observation-kind") ("binding"))
@@ -319,6 +319,248 @@
           (axv:ensure! (axv:ax-vec-p (axv:ax-map-get-kw payload "rows"))
                        "Model :rows must be a vector" nil))))))
 
+(defconstant +max-blob-json-bytes+ 4194304)
+(defconstant +max-blob-json-depth+ 64)
+
+(defun check-blob-json-limits! (text)
+  (let ((bytes (axc:utf8-encode text)))
+    (when (> (length bytes) +max-blob-json-bytes+)
+      (axv:invalid! "JSON input exceeds 4 MiB byte cap"
+                    (axv:ax-map-of "limit" (axv:make-ax-int +max-blob-json-bytes+)
+                                   "bytes" (axv:make-ax-int (length bytes))))))
+  (let ((depth 0)
+        (in-str nil)
+        (escaped nil)
+        (n (length text)))
+    (loop for i from 0 below n
+          for ch = (char text i)
+          do (cond
+               (in-str
+                (cond
+                  (escaped (setf escaped nil))
+                  ((char= ch #\\) (setf escaped t))
+                  ((char= ch #\") (setf in-str nil))))
+               ((char= ch #\") (setf in-str t))
+               ((or (char= ch #\{) (char= ch #\[))
+                (incf depth)
+                (when (> depth +max-blob-json-depth+)
+                  (axv:invalid! "JSON nesting depth exceeds limit"
+                                (axv:ax-map-of "limit" (axv:make-ax-int +max-blob-json-depth+)))))
+               ((or (char= ch #\}) (char= ch #\]))
+                (when (plusp depth) (decf depth))))))
+  t)
+
+(defun check-json-strict-values! (val)
+  (let ((stack (list val)))
+    (loop while stack
+          for x = (pop stack)
+          do (cond
+               ((or (axv:ax-nil-p x) (axv:ax-bool-p x)) nil)
+               ((axv:ax-int-p x)
+                (unless (axv:int64-p (axv:ax-int-val x))
+                  (axv:invalid! "JSON integer outside signed 64-bit range" nil)))
+               ((axv:ax-str-p x)
+                (axv:valid-text! (axv:ax-str-val x)))
+               ((axv:ax-vec-p x)
+                (loop for item across (axv:ax-vec-items x)
+                      do (push item stack)))
+               ((axv:ax-map-p x)
+                (loop for (k . v) across (axv:ax-map-entries x)
+                      do (push v stack)
+                         (push k stack)))
+               (t (axv:invalid! "JSON floats and non-strict values are unsupported" nil))))
+    val))
+
+(defun parse-blob-json! (text)
+  (unless (stringp text)
+    (axv:invalid! "Expected string JSON input" nil))
+  (check-blob-json-limits! text)
+  (let ((parsed (handler-case
+                    (axc:json-parse text)
+                  (axv:axiom-error (e)
+                    (axv:invalid! (axv:axiom-error-message e)
+                                  (axv:axiom-error-details e))))))
+    (check-json-strict-values! parsed)))
+
+(defun validate-blob-bindings! (harness)
+  (axv:ensure! (axv:ax-map-p harness) "Expected harness map for :blob-bindings validation" nil)
+  (unless (axv:ax-map-contains-kw? harness "blob-bindings")
+    (return-from validate-blob-bindings! harness))
+  (let ((bindings (axv:ax-map-get-kw harness "blob-bindings"))
+        (static-event-ids (make-hash-table :test #'equal))
+        (seen-blobs (make-hash-table :test #'equal))
+        (seen-event-ids (make-hash-table :test #'equal))
+        (subject-count 0))
+    (axv:ensure! (axv:ax-vec-p bindings)
+                 ":blob-bindings must be a vector of binding maps" nil)
+    (let ((static-events (axv:ax-map-get-kw harness "events")))
+      (when (axv:ax-vec-p static-events)
+        (loop for ev across (axv:ax-vec-items static-events)
+              when (axv:ax-map-p ev)
+                do (let ((eid (axv:ax-map-get-kw ev "id")))
+                     (when (axv:ax-str-p eid)
+                       (setf (gethash (axv:ax-str-val eid) static-event-ids) t))))))
+    (loop for entry across (axv:ax-vec-items bindings)
+          do (axv:ensure! (axv:ax-map-p entry) "Each :blob-bindings entry must be a map" nil)
+             (let ((blob (axv:ax-map-get-kw entry "blob"))
+                   (mode (axv:ax-map-get-kw entry "mode")))
+               (axv:ensure! (and (axv:ax-str-p blob)
+                                 (axv:non-blank-str-p (axv:ax-str-val blob)))
+                            "Blob-binding :blob must be a non-empty string" nil)
+               (let ((bname (axv:ax-str-val blob)))
+                 (when (gethash bname seen-blobs)
+                   (axv:invalid! "Duplicate :blob name in :blob-bindings"
+                                 (axv:ax-map-of "blob" blob)))
+                 (setf (gethash bname seen-blobs) t))
+               (axv:ensure! (axv:ax-kw-p mode)
+                            "Blob-binding :mode must be a keyword" nil)
+               (cond
+                 ((axv:kw-is mode nil "subject-json")
+                  (axv:shape! entry '("blob" "mode") "subject-json blob-binding")
+                  (incf subject-count)
+                  (axv:ensure! (<= subject-count 1)
+                               "At most one :subject-json entry is allowed in :blob-bindings" nil)
+                  (let ((cand (axv:ax-map-get-kw harness "candidate")))
+                    (axv:ensure! (or (null cand) (axv:ax-nil-p cand))
+                                 "Static :candidate must be nil or absent when :subject-json blob-binding is declared" nil)))
+                 ((or (axv:kw-is mode nil "json-row")
+                      (axv:kw-is mode nil "json-tuple-rows"))
+                  (if (axv:kw-is mode nil "json-row")
+                      (axv:shape! entry '("blob" "mode" "event-id" "observation-kind") "json-row blob-binding")
+                      (axv:shape! entry '("blob" "mode" "event-id" "observation-kind" "fields") "json-tuple-rows blob-binding"))
+                  (let ((eid (axv:ax-map-get-kw entry "event-id"))
+                        (okind (axv:ax-map-get-kw entry "observation-kind")))
+                    (axv:ensure! (and (axv:ax-str-p eid)
+                                      (axv:non-blank-str-p (axv:ax-str-val eid)))
+                                 "Blob-binding :event-id must be a non-empty string" nil)
+                    (let ((eid-str (axv:ax-str-val eid)))
+                      (when (gethash eid-str seen-event-ids)
+                        (axv:invalid! "Duplicate :event-id in :blob-bindings"
+                                      (axv:ax-map-of "event-id" eid)))
+                      (when (gethash eid-str static-event-ids)
+                        (axv:invalid! "Blob-binding :event-id collides with static :events ID"
+                                      (axv:ax-map-of "event-id" eid)))
+                      (setf (gethash eid-str seen-event-ids) t))
+                    (axv:ensure! (canonical-source-p okind)
+                                 "Blob-binding :observation-kind must be a canonical keyword" nil)
+                    (when (axv:kw-is mode nil "json-tuple-rows")
+                      (let ((fields (axv:ax-map-get-kw entry "fields"))
+                            (seen-fields (make-hash-table :test #'equal)))
+                        (axv:ensure! (and (axv:ax-vec-p fields)
+                                          (plusp (axv:ax-count fields)))
+                                     "json-tuple-rows :fields must be a non-empty vector of keywords" nil)
+                        (loop for f across (axv:ax-vec-items fields)
+                              do (axv:ensure! (canonical-source-p f)
+                                              "json-tuple-rows :fields entries must be canonical keywords" nil)
+                                 (let ((fname (axv:kw-full-name f)))
+                                   (when (gethash fname seen-fields)
+                                     (axv:invalid! "Duplicate keyword in json-tuple-rows :fields"
+                                                   (axv:ax-map-of "field" f)))
+                                   (setf (gethash fname seen-fields) t)))))))
+                 (t
+                  (axv:invalid! "Unsupported :mode in :blob-bindings"
+                                (axv:ax-map-of "mode" mode))))))
+    harness))
+
+(defun normalize-blob-inputs! (inputs)
+  (cond
+    ((or (null inputs) (axv:ax-nil-p inputs))
+     (axv:pairs->ax-map nil))
+    ((axv:ax-map-p inputs)
+     (loop for (k . v) across (axv:ax-map-entries inputs)
+           do (unless (and (axv:ax-str-p k)
+                           (axv:ax-map-p v)
+                           (axv:ax-str-p (axv:ax-map-get-kw v "text")))
+                (axv:invalid! "Blob inputs must map string names to {:text <string>} maps" nil)))
+     inputs)
+    (t (axv:invalid! "Blob inputs must be a map or nil" nil))))
+
+(defun resolve-blob-bindings! (value inputs)
+  (let* ((inputs-map (normalize-blob-inputs! inputs))
+         (has-inputs-p (plusp (axv:ax-count inputs-map))))
+    (unless (is-v2-harness-p value)
+      (when has-inputs-p
+        (axv:invalid! "Blob inputs are not permitted on non-v2 EDN data" nil))
+      (return-from resolve-blob-bindings! value))
+    (unless (axv:ax-map-contains-kw? value "blob-bindings")
+      (when has-inputs-p
+        (axv:invalid! "Blob inputs require declared :blob-bindings on v2 EDN harness" nil))
+      (return-from resolve-blob-bindings! value))
+    (validate-blob-bindings! value)
+    (let* ((bindings (axv:ax-map-get-kw value "blob-bindings"))
+           (binding-items (axv:ax-vec-items bindings))
+           (declared (make-hash-table :test #'equal)))
+      (when (and has-inputs-p (zerop (length binding-items)))
+        (axv:invalid! "Blob inputs supplied to harness with empty :blob-bindings" nil))
+      (loop for entry across binding-items
+            do (setf (gethash (axv:ax-str-val (axv:ax-map-get-kw entry "blob")) declared) t))
+      (loop for (k . nil) across (axv:ax-map-entries inputs-map)
+            do (unless (gethash (axv:ax-str-val k) declared)
+                 (axv:invalid! "Undeclared blob input"
+                               (axv:ax-map-of "blob" k))))
+      (let ((new-cand nil)
+            (cand-set-p nil)
+            (new-events nil))
+        (loop for entry across binding-items
+              for bname = (axv:ax-str-val (axv:ax-map-get-kw entry "blob"))
+              for blob = (axv:ax-map-get-str inputs-map bname nil)
+              when blob
+                do (let* ((text (axv:ax-str-val (axv:ax-map-get-kw blob "text")))
+                          (parsed (parse-blob-json! text))
+                          (mode (axv:ax-map-get-kw entry "mode")))
+                     (cond
+                       ((axv:kw-is mode nil "subject-json")
+                        (setf new-cand (axv:ax-map-of
+                                        "contract-digest" (axv:kw "auto")
+                                        "source-digest" parsed)
+                              cand-set-p t))
+                       ((axv:kw-is mode nil "json-row")
+                        (push (axv:ax-map-of
+                               "id" (axv:ax-map-get-kw entry "event-id")
+                               "type" (axv:kw "observation-recorded")
+                               "payload" (axv:ax-map-of
+                                          "kind" (axv:ax-map-get-kw entry "observation-kind")
+                                          "rows" (axv:ax-vec-of parsed)))
+                              new-events))
+                       ((axv:kw-is mode nil "json-tuple-rows")
+                        (axv:ensure! (axv:ax-vec-p parsed)
+                                     "Expected a JSON array of tuple rows for :json-tuple-rows"
+                                     (axv:ax-map-of "blob" (axv:make-ax-str bname)))
+                        (let* ((fields (axv:ax-vec-items (axv:ax-map-get-kw entry "fields")))
+                               (arity (length fields))
+                               (mapped-rows
+                                 (loop for row across (axv:ax-vec-items parsed)
+                                       do (axv:ensure! (and (axv:ax-vec-p row)
+                                                            (= (axv:ax-count row) arity))
+                                                       "Tuple row arity mismatch for :json-tuple-rows"
+                                                       (axv:ax-map-of "blob" (axv:make-ax-str bname)
+                                                                      "expected-arity" (axv:make-ax-int arity)))
+                                       collect (let ((row-items (axv:ax-vec-items row)))
+                                                 (axv:pairs->ax-map
+                                                  (loop for i from 0 below arity
+                                                        collect (cons (svref fields i)
+                                                                      (svref row-items i))))))))
+                          (push (axv:ax-map-of
+                                 "id" (axv:ax-map-get-kw entry "event-id")
+                                 "type" (axv:kw "observation-recorded")
+                                 "payload" (axv:ax-map-of
+                                            "kind" (axv:ax-map-get-kw entry "observation-kind")
+                                            "rows" (axv:seq->ax-vec mapped-rows)))
+                                new-events))))))
+        (let ((res (axv:ax-map-dissoc-kw value "blob-bindings")))
+          (when cand-set-p
+            (setf res (axv:ax-map-assoc-kw res "candidate" new-cand)))
+          (when new-events
+            (let* ((existing (axv:ax-map-get-kw res "events"))
+                   (existing-list (cond
+                                    ((or (null existing) (axv:ax-nil-p existing)) nil)
+                                    ((axv:ax-vec-p existing) (coerce (axv:ax-vec-items existing) 'list))
+                                    (t (axv:invalid! "Expected vector field in meta-harness"
+                                                     (axv:ax-map-of "field" (axv:kw "events")))))))
+              (setf res (axv:ax-map-assoc-kw res "events"
+                                             (axv:seq->ax-vec (append existing-list (nreverse new-events)))))))
+          res)))))
+
 (defun validate-harness! (raw-harness)
   (axv:check-strict-data! raw-harness)
   (axv:ensure! (is-v2-harness-p raw-harness) "Expected :schema/version 2 meta-harness" nil)
@@ -327,6 +569,8 @@
                         (member (axv:kw-full-name k) +allowed-harness-top-keys+ :test #'string=))
              (axv:invalid! "Unknown field in meta-harness"
                            (axv:ax-map-of "field" k))))
+  (when (axv:ax-map-contains-kw? raw-harness "blob-bindings")
+    (validate-blob-bindings! raw-harness))
   (let* ((harness (bind-auto-digests raw-harness))
          (pid (axv:ax-map-get-kw harness "project/id"))
          (specs (axv:ax-map-get-kw harness "specs"))
@@ -1744,7 +1988,7 @@
     ("status" "axiom status --input PATH [--blob name=path ...]" "Summarize current decision status.")
     ("next" "axiom next --input PATH [--blob name=path ...]" "List eligible and waiting tasks from the task DAG.")
     ("explain" "axiom explain --input PATH [--blob name=path ...] [--decision DECISION_ID]" "Explain a decision and verify its decision/id digest.")
-    ("query" "axiom query --input MODULE.axl --goal EXPR" "Query derived K3 Horn-clause proof trees.")
+    ("query" "axiom query --input PATH [--blob name=path ...] --goal EXPR" "Query derived K3 Horn-clause proof trees.")
     ("prove" "axiom prove --input PATH [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N] [--format edn|json|markdown]" "Check formal declarations with Z3 and optionally render a Markdown review.")
     ("check-relation" "axiom check-relation --model PATH --rows PATH" "Check finite Cartesian relation-table completeness and row invariants.")
     ("agent-gate" "axiom agent-gate --input PATH [--protocol generic|claude-stop-hook] [--max-items N] [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Project a deterministic fail-closed coding-agent stop gate.")
@@ -1755,6 +1999,19 @@
    "language" (axv:make-ax-str "axiom-axl")
    "runtime" (axv:make-ax-str "common-lisp-sbcl")
    "schema/version" (axv:make-ax-int +schema-version-2+)
+   "axl-deprecation"
+   (axv:ax-map-of
+    "status" (axv:kw "deprecated")
+    "replacement" (axv:kw "common-lisp-dsl")
+    "authoring-package" (axv:make-ax-str "axiom.dsl")
+    "authoring-emitter" (axv:make-ax-str "scripts/axiom-dsl-emit")
+    "offline-evaluator-format" (axv:kw "canonical-edn-v1")
+    "sunset-criteria"
+    (axv:ax-vec-of
+     (axv:make-ax-str "All scaffold templates have Common Lisp equivalents")
+     (axv:make-ax-str "All examples and self-hosting harnesses migrate to Common Lisp + canonical EDN")
+     (axv:make-ax-str "Real consumer pilot (Order 6) validates the Common Lisp authoring workflow")
+     (axv:make-ax-str "Maintainer approves a follow-up cutover spec retiring src/axl.lisp and stdlib/prelude.axl")))
    "limits" (axv:ax-map-of
              "max-bytes" (axv:make-ax-int axv:+max-bytes+)
              "max-depth" (axv:make-ax-int axv:+max-depth+)
