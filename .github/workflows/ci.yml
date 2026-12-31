@@ -39,3 +39,5 @@ jobs:
         run: ./scripts/sbcl --script build.lisp
       - name: Run Spec 0019 Common Lisp DSL & emitter integration suite
         run: python3 -I test/test_lisp_dsl.py -v
+      - name: Run Spec 0020 Define Completeness E2E acceptance suite
+        run: python3 -I test/test_define_completeness.py -v

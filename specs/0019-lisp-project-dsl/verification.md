@@ -63,3 +63,4 @@ Status: **T1–T4 implemented and locally verified via `./scripts/check` (pre-im
       2. Pinned `z3=4.8.12-3.1build1` (verified `4.8.12`) with `AXIOM_REQUIRE_Z3=1` in `.github/workflows/ci.yml`, `scripts/check`, and `test/test_lisp_dsl.py`, while retaining unconditional Z3-free missing-solver coverage in `test_03_slash_keyword_roundtrip_and_prove`.
       3. Added binary build (`build.lisp`) and `python3 -I test/test_lisp_dsl.py -v` to `verify-macos` in `.github/workflows/ci.yml`.
 - **Separate / remaining gates:** Push CI on GitHub Actions (`ubuntu-24.04` + `macos-15`) and independent human PR review/approval remain separate from local verification.
+- **Merge record (2026-12-31):** PR #64 merged to `main` at commit `16e3f05` with human approval recorded and 4/4 Ubuntu + macOS CI checks passing on `b5c8517` (including pinned Z3 `4.8.12` + `AXIOM_REQUIRE_Z3=1` and macOS `test_lisp_dsl.py`).

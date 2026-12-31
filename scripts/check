@@ -1021,6 +1021,191 @@ for name, src, exp in probes:
     assert rc == exp, (name, rc, exp, out[:300], err[:300])
 print(f"0019 .axl gates (defer=3, deny=2, allow=0, macro parity) + {len(probes)}/{len(probes)} mutation probes passed")
 PY
+  printf 'running the 0020 define-completeness purity, E2E acceptance, and CL/EDN meta-harness checks\n'
+  python3 -I - <<'PY'
+import re
+from pathlib import Path
+
+def strip_lisp_comments_and_strings(src):
+    out = []
+    i, n = 0, len(src)
+    in_str = False
+    while i < n:
+        ch = src[i]
+        if in_str:
+            if ch == '\\' and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+        else:
+            if ch == '"':
+                in_str = True
+                out.append('""')
+                i += 1
+            elif ch == ';':
+                while i < n and src[i] != '\n':
+                    i += 1
+            elif ch == '#' and i + 1 < n and src[i + 1] == '|':
+                i += 2
+                depth = 1
+                while i + 1 < n and depth > 0:
+                    if src[i] == '#' and src[i + 1] == '|':
+                        depth += 1
+                        i += 2
+                    elif src[i] == '|' and src[i + 1] == '#':
+                        depth -= 1
+                        i += 2
+                    else:
+                        i += 1
+            else:
+                out.append(ch)
+                i += 1
+    return ''.join(out)
+
+def check_use_cl_only(file_path, pkg_name):
+    src = strip_lisp_comments_and_strings(Path(file_path).read_text(encoding="utf-8"))
+    m_pkg = re.search(
+        rf'\(defpackage\s+#?:{re.escape(pkg_name)}(?=[ \t\n\r])(.*?)(?:\n\s*\(defpackage\b|\Z)',
+        src,
+        re.I | re.S,
+    )
+    assert m_pkg, f"{pkg_name} defpackage not found in {file_path}"
+    m_use = re.search(r'\(:use\s+([^)]+)\)', m_pkg.group(1), re.I)
+    assert m_use and m_use.group(1).strip().lower() in ("#:cl", ":cl", "cl"), (
+        f"{pkg_name} must :use #:cl only, got: {m_use}"
+    )
+
+check_use_cl_only("src/system.lisp", "axiom.system")
+for pkg in ("axiom.smt", "axiom.harness", "axiom.review", "axiom.dsl"):
+    check_use_cl_only("src/packages.lisp", pkg)
+
+sep = r'(?=[ \t\n\r)])'
+forbidden_pure = [
+    r'\(with-open-file' + sep, r'\(open' + sep, r'sb-posix:', r'uiop:',
+    r'sb-ext:run-program' + sep, r'\(delete-file' + sep, r'\(rename-file' + sep,
+    r'\(ensure-directories-exist' + sep,
+    r'cl:eval' + sep, r'cl:load' + sep, r'cl:compile' + sep, r'cl:compile-file' + sep,
+    r'\(eval' + sep, r'\(load' + sep, r'\(compile' + sep, r'\(compile-file' + sep,
+    r'#\.\(',
+]
+pure_modules = (
+    "src/system.lisp",
+    "src/histories.lisp",
+    "src/refinement.lisp",
+    "src/smt.lisp",
+    "src/review.lisp",
+    "src/dsl.lisp",
+    "src/harness.lisp",
+)
+for rel in pure_modules:
+    code = strip_lisp_comments_and_strings(Path(rel).read_text(encoding="utf-8"))
+    for pat in forbidden_pure:
+        m = re.search(pat, code, re.I)
+        assert not m, f"0020 purity violation in {rel} matching {pat}: {code[max(0, m.start()-20):m.end()+20]!r}"
+
+print(f"0020 static purity ({len(pure_modules)} core modules + :use #:cl) scans passed")
+PY
+  python3 -I test/test_define_completeness.py -v
+  python3 -I - <<'PY'
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+axiom = Path("scripts/axiom")
+emit = Path("scripts/axiom-dsl-emit")
+ex = Path("examples/define-completeness")
+models = ex / "models"
+
+def run(cmd):
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+def run_tmp_edn(src):
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "mut.edn"
+        p.write_text(src, encoding="utf-8")
+        return run([axiom, "evaluate", "--input", p, "--format", "json"])
+
+# 1. Verbatim defspec0020-harness parity across 01/02/03 .lisp + byte-for-byte re-emission parity against checked-in .edn
+helper_start = "(defun defspec0020-harness"
+call_marker = '(defspec0020-harness "'
+helpers = []
+stages = (
+    ("01-bootstrap-defer", 3),
+    ("02-adversarial-counterexamples-deny", 2),
+    ("03-verified-target-allow", 0),
+)
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    for stem, exp in stages:
+        lisp_path = models / f"{stem}.lisp"
+        edn_path = ex / f"{stem}.edn"
+        lisp_txt = lisp_path.read_text(encoding="utf-8")
+        i = lisp_txt.index(helper_start)
+        j = lisp_txt.index(call_marker, i)
+        helpers.append(lisp_txt[i:j])
+
+        emitted_path = td_path / f"{stem}.edn"
+        rc, out, err = run([emit, "--input", lisp_path, "--format", "edn", "--output", emitted_path])
+        assert rc == 0 and out == "", (stem, rc, out, err)
+        assert emitted_path.read_bytes() == edn_path.read_bytes(), (
+            f"0020 re-emission mismatch for {edn_path} from {lisp_path}"
+        )
+
+        rc, out, err = run([axiom, "validate", "--input", edn_path, "--format", "json"])
+        assert rc == 0 and json.loads(out)["valid?"] is True, (stem, rc, out, err)
+        rc, out, err = run([axiom, "evaluate", "--input", edn_path, "--format", "json"])
+        assert rc == exp, (stem, rc, exp, out[:400], err[:400])
+        if exp != 3:
+            assert "forall-empty-complete" not in out, stem
+
+assert helpers[0] == helpers[1] == helpers[2], "defspec0020-harness differs across 01/02/03 .lisp models"
+
+# 2. Stage 1 `next` eligible task and Stage 3 `agent-gate` approve
+rc, out, err = run([axiom, "next", "--input", ex / "01-bootstrap-defer.edn", "--format", "json"])
+assert rc == 0, (rc, out, err)
+elig = [e["task"] for e in json.loads(out)["eligible"]]
+assert elig == ["T2-completeness-kernel"], f"0020 next eligible mismatch: {elig}"
+
+rc, out, err = run([
+    axiom, "agent-gate",
+    "--input", ex / "03-verified-target-allow.edn",
+    "--protocol", "claude-stop-hook",
+    "--format", "json",
+])
+assert rc == 0 and json.loads(out)["decision"] == "approve", (rc, out, err)
+
+# 3. Stage-3 mutation probes on 03-verified-target-allow.edn: zero mutated copies may exit 0
+s3 = (ex / "03-verified-target-allow.edn").read_text(encoding="utf-8")
+ev_marker = ":events ["
+ev_idx = s3.index(ev_marker)
+head3, tail3 = s3[:ev_idx], s3[ev_idx:]
+
+def mutate_events(old, new):
+    assert old in tail3, f"0020 mutation target missing from events: {old!r}"
+    return head3 + tail3.replace(old, new, 1)
+
+probes = [
+    ("m1-passed-false", mutate_events(":passed? true", ":passed? false"), 2),
+    ("m1-fresh-false", mutate_events(":fresh? true", ":fresh? false"), 3),
+    ("m1-digest-tamper", mutate_events(":contract-digest :auto", ':contract-digest "sha256:' + "0" * 64 + '"'), 3),
+    ("m1-low-seeds", mutate_events(":seed-count 200", ":seed-count 99"), 3),
+    ("m1-purity-io", mutate_events('[:core-purity-scan "run-1" "src/system.lisp" :yes 0 0]', '[:core-purity-scan "run-1" "src/system.lisp" :yes 1 0]'), 2),
+    ("m1-effect-reason", mutate_events('[:effects-probe "run-1" "p-eff-arity" :arity-4-with-effects 4 :invalid :invalid-transition-arity]', '[:effects-probe "run-1" "p-eff-arity" :arity-4-with-effects 4 :invalid :other]'), 2),
+    ("m2-drop-smt-live", mutate_events('[:smt-witness-probe "run-1" "p-smt-live" :live-z3-premise-witness 0 :allow :proved :yes :yes]', ""), 2),
+    ("m2-drop-review", mutate_events('[:review-gate-eval "run-1" "rev-spec0020-carbon" "gemini-4-neon-high" :neon "gemini-4-carbon-high" :carbon :approved]', ""), 2),
+    ("m3-spoof-head", mutate_events('[:comp/rules-and-effects-audit "run-1"]', '[:comp/rules-and-effects-audit "run-1"] [:spec0020-completeness-verified "run-1"]'), 4),
+    ("m5-same-family-review", mutate_events('"gemini-4-carbon-high" :carbon', '"gemini-4-neon-xhigh" :neon'), 2),
+]
+for name, src, exp in probes:
+    rc, out, err = run_tmp_edn(src)
+    assert rc == exp, (name, rc, exp, out[:300], err[:300])
+
+print(f"0020 CL/EDN gates (helper+emit parity, defer=3/next, deny=2, allow=0/approve) + {len(probes)}/{len(probes)} mutation probes passed")
+PY
 else
-  printf '0013, 0015, 0016, 0017, 0018 and 0019 CLI checks skipped: python3 unavailable\n'
+  printf '0013, 0015, 0016, 0017, 0018, 0019 and 0020 CLI checks skipped: python3 unavailable\n'
 fi

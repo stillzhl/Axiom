@@ -152,7 +152,12 @@
           return (axv:ax-map-of
                   "variant" (item request 0) "step" (axv:make-ax-int n)
                   "reason" (axv:kw (cond ((null control) "history-mismatch")
-                                         ((and final (axv:ax-equal row healthy)) "control-survived")
+                                         ((and final
+                                               (axv:ax-equal
+                                                row
+                                                (axv:ax-vec-of (item healthy 0) (item healthy 1)
+                                                               (item healthy 2) (item healthy 3))))
+                                          "control-survived")
                                          (t "wrong-fault")))
                   "inputs" (item request 1) "expected" expected "actual" row
                   "steps" (axv:seq->ax-vec (subseq (axv:ax-vec-items steps) 0 n)))

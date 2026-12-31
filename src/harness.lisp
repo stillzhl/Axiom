@@ -68,10 +68,13 @@
   (and (axv:ax-kw-p v) (axv:kw-is v nil "auto")))
 
 (defun canonical-contract-basis (harness)
-  (axv:ax-map-select-keys
-   harness
-   '("schema/version" "project/id" "specs" "tasks" "obligations"
-     "rules" "invariants" "gates" "required-observations")))
+  (let ((keys '("schema/version" "project/id" "specs" "tasks" "obligations"
+                "rules" "invariants" "gates" "required-observations")))
+    (axv:ax-map-select-keys
+     harness
+     (if (axv:ax-map-contains-kw? harness "exclusions")
+         (append keys '("exclusions"))
+         keys))))
 
 (defun resolve-digest-field (val computed-digest)
   (if (and val (auto-kw-p val) computed-digest)
@@ -191,7 +194,7 @@
 (defparameter +allowed-harness-top-keys+
   '("schema/version" "project/id" "specs" "tasks" "obligations"
     "rules" "invariants" "gates" "events" "required-observations"
-    "policy" "candidate" "changes" "task" "now" "facts" "blob-bindings"))
+    "policy" "candidate" "changes" "task" "now" "facts" "blob-bindings" "exclusions"))
 
 (axv:defschema finite-obligation-shape! "finite-system obligation"
     ("id" "kind" "system" "observation-kind") ("binding"))
@@ -571,6 +574,8 @@
                            (axv:ax-map-of "field" k))))
   (when (axv:ax-map-contains-kw? raw-harness "blob-bindings")
     (validate-blob-bindings! raw-harness))
+  (when (axv:ax-map-contains-kw? raw-harness "exclusions")
+    (axsys:validate-exclusions! (axv:ax-map-get-kw raw-harness "exclusions")))
   (let* ((harness (bind-auto-digests raw-harness))
          (pid (axv:ax-map-get-kw harness "project/id"))
          (specs (axv:ax-map-get-kw harness "specs"))
@@ -1279,70 +1284,90 @@
                    (setf out (axv:ax-map-assoc-kw out "obligation/counterexamples" (axv:seq->ax-vec ctrs)))))
                out))))))))
 
+(defun classify-obligation-evidence (ob-kind)
+  "Classify a v2 obligation kind into (values evidence-class-kw bounded-bool)."
+  (let ((ks (if (axv:ax-kw-p ob-kind) (axv:kw-full-name ob-kind) "")))
+    (cond
+      ((string= ks "formal-proof")
+       (values (axv:kw "formal-proof") axv:+false+))
+      ((string= ks "finite-system")
+       (values (axv:kw "exhaustive-finite-model") axv:+false+))
+      ((string= ks "finite-refinement")
+       (values (axv:kw "finite-refinement") axv:+false+))
+      ((string= ks "contract-review")
+       (values (axv:kw "governance-attestation") axv:+false+))
+      (t
+       (values (axv:kw "bounded-observation") axv:+true+)))))
+
 (defun eval-single-obligation (ob kb inv-by-id evidence-by-ob rows-by-kind harness
                                &key incomplete-obs solve-fn z3-version blob-digests)
   (let* ((ob-id (axv:ax-str-val (axv:ax-map-get-kw ob "id")))
          (ob-kind (axv:ax-map-get-kw ob "kind"))
          (ks (axv:kw-full-name ob-kind))
-         (req-extra (coll-items (axv:ax-map-get-kw ob "required-observations"))))
-    (cond
-      ((string= ks "horn-goal")
-       (let ((goal (axv:ax-map-get-kw ob "goal")))
-         (multiple-value-bind (tr pr) (axlog:evaluate-goal kb goal nil)
-           (axv:ax-map-of
-            "obligation/id" (axv:make-ax-str ob-id)
-            "obligation/kind" ob-kind
-            "obligation/truth" tr
-            "obligation/reason" (if (axv:kw-is tr nil "satisfied")
-                                    (axv:kw "horn-goal-proved")
-                                    (if (axv:kw-is tr nil "unknown")
-                                        (axv:kw "missing-observations")
-                                        (axv:kw "horn-goal-falsified")))
-            "obligation/proof" pr))))
-      ((string= ks "trace-invariant")
-       (let* ((inv-ref (axv:ax-map-get-kw ob "invariant"))
-              (inv (if inv-ref
-                       (gethash (kw-name-str inv-ref) inv-by-id)
-                       (axv:ax-map-of "id" (axv:kw ob-id)
-                                      "severity" (axv:kw "deny")
-                                      "expr" (axv:ax-map-get-kw ob "expr"))))
-              (res (axlog:evaluate-invariant kb inv))
-              (tr (axv:ax-map-get-kw res "invariant/truth")))
-         (axv:ax-map-of
-          "obligation/id" (axv:make-ax-str ob-id)
-          "obligation/kind" ob-kind
-          "obligation/truth" tr
-          "obligation/reason" (if (axv:kw-is tr nil "satisfied")
-                                  (axv:kw "invariant-holds")
-                                  (if (axv:kw-is tr nil "unknown")
-                                      (axv:kw "missing-domain-observations")
-                                      (axv:kw "invariant-violated")))
-          "obligation/proof" (axv:ax-map-get-kw res "invariant/proof"))))
-      ((member ks '("finite-system" "contract-review" "history-suite" "finite-refinement") :test #'string=)
-       (evaluate-system-obligation ob rows-by-kind incomplete-obs harness))
-      ((string= ks "relation-table")
-       (evaluate-relation-obligation ob rows-by-kind))
-      ((string= ks "formal-proof")
-       (evaluate-formal-proof-obligation ob (gethash ob-id evidence-by-ob) harness
-                                         :solve-fn solve-fn
-                                         :z3-version z3-version
-                                         :blob-digests blob-digests))
-      (t
-       (let ((missing-ob-obs
-               (loop for r in req-extra
-                     for rn = (kw-name-str r)
-                     when (and rn
-                               (or (not (gethash rn (axiom.logic::kb-present-obs kb)))
-                                   (gethash rn (axiom.logic::kb-missing-obs kb))))
-                       collect (axv:kw rn))))
-         (if missing-ob-obs
-             (axv:ax-map-of
-              "obligation/id" (axv:make-ax-str ob-id)
-              "obligation/kind" ob-kind
-              "obligation/truth" (axv:kw "unknown")
-              "obligation/reason" (axv:kw "missing-observations")
-              "obligation/missing-observations" (axv:seq->ax-vec missing-ob-obs))
-             (evaluate-evidence-obligation ob (gethash ob-id evidence-by-ob) harness)))))))
+         (req-extra (coll-items (axv:ax-map-get-kw ob "required-observations")))
+         (res
+           (cond
+             ((string= ks "horn-goal")
+              (let ((goal (axv:ax-map-get-kw ob "goal")))
+                (multiple-value-bind (tr pr) (axlog:evaluate-goal kb goal nil)
+                  (axv:ax-map-of
+                   "obligation/id" (axv:make-ax-str ob-id)
+                   "obligation/kind" ob-kind
+                   "obligation/truth" tr
+                   "obligation/reason" (if (axv:kw-is tr nil "satisfied")
+                                           (axv:kw "horn-goal-proved")
+                                           (if (axv:kw-is tr nil "unknown")
+                                               (axv:kw "missing-observations")
+                                               (axv:kw "horn-goal-falsified")))
+                   "obligation/proof" pr))))
+             ((string= ks "trace-invariant")
+              (let* ((inv-ref (axv:ax-map-get-kw ob "invariant"))
+                     (inv (if inv-ref
+                              (gethash (kw-name-str inv-ref) inv-by-id)
+                              (axv:ax-map-of "id" (axv:kw ob-id)
+                                             "severity" (axv:kw "deny")
+                                             "expr" (axv:ax-map-get-kw ob "expr"))))
+                     (res (axlog:evaluate-invariant kb inv))
+                     (tr (axv:ax-map-get-kw res "invariant/truth")))
+                (axv:ax-map-of
+                 "obligation/id" (axv:make-ax-str ob-id)
+                 "obligation/kind" ob-kind
+                 "obligation/truth" tr
+                 "obligation/reason" (if (axv:kw-is tr nil "satisfied")
+                                         (axv:kw "invariant-holds")
+                                         (if (axv:kw-is tr nil "unknown")
+                                             (axv:kw "missing-domain-observations")
+                                             (axv:kw "invariant-violated")))
+                 "obligation/proof" (axv:ax-map-get-kw res "invariant/proof"))))
+             ((member ks '("finite-system" "contract-review" "history-suite" "finite-refinement") :test #'string=)
+              (evaluate-system-obligation ob rows-by-kind incomplete-obs harness))
+             ((string= ks "relation-table")
+              (evaluate-relation-obligation ob rows-by-kind))
+             ((string= ks "formal-proof")
+              (evaluate-formal-proof-obligation ob (gethash ob-id evidence-by-ob) harness
+                                                :solve-fn solve-fn
+                                                :z3-version z3-version
+                                                :blob-digests blob-digests))
+             (t
+              (let ((missing-ob-obs
+                      (loop for r in req-extra
+                            for rn = (kw-name-str r)
+                            when (and rn
+                                      (or (not (gethash rn (axiom.logic::kb-present-obs kb)))
+                                          (gethash rn (axiom.logic::kb-missing-obs kb))))
+                              collect (axv:kw rn))))
+                (if missing-ob-obs
+                    (axv:ax-map-of
+                     "obligation/id" (axv:make-ax-str ob-id)
+                     "obligation/kind" ob-kind
+                     "obligation/truth" (axv:kw "unknown")
+                     "obligation/reason" (axv:kw "missing-observations")
+                     "obligation/missing-observations" (axv:seq->ax-vec missing-ob-obs))
+                    (evaluate-evidence-obligation ob (gethash ob-id evidence-by-ob) harness)))))))
+    (multiple-value-bind (ev-class bounded-p) (classify-obligation-evidence ob-kind)
+      (axv:ax-map-assoc-kw
+       (axv:ax-map-assoc-kw res "obligation/evidence-class" ev-class)
+       "obligation/bounded?" bounded-p))))
 
 (defun scope-confined-truth (tk changes)
   (if (or (null changes) (axv:ax-nil-p changes))
@@ -1529,6 +1554,8 @@
                    "missing-observations" (axv:seq->ax-vec missing-obs)
                    "quarantined-claims" (axv:seq->ax-vec quarantined)
                    "limitations" +report-limitations+)))
+      (when (axv:ax-map-contains-kw? harness "exclusions")
+        (setf basis (axv:ax-map-assoc-kw basis "exclusions" (axv:ax-map-get-kw harness "exclusions"))))
       (when (and blob-digests (axv:ax-map-p blob-digests) (plusp (axv:ax-count blob-digests)))
         (setf basis (axv:ax-map-assoc-kw basis "blob-digests" blob-digests)))
       (when z3-version
@@ -1994,6 +2021,13 @@
     ("agent-gate" "axiom agent-gate --input PATH [--protocol generic|claude-stop-hook] [--max-items N] [--blob name=path ...] [--z3 PATH] [--require-z3-version VER] [--timeout-ms MS] [--max-steps N]" "Project a deterministic fail-closed coding-agent stop gate.")
     ("lang-spec" "axiom lang-spec" "Emit the machine-readable Axiom language and CLI specification.")))
 
+(defun evidence-classes-catalog ()
+  '(("formal-proof" "Unbounded SMT-LIB2 formal proof or mutant check across all assignments within stated assumptions.")
+    ("exhaustive-finite-model" "Exhaustive deterministic check over every declared (state, input) transition pair and model invariant.")
+    ("finite-refinement" "Exhaustive forward-simulation check across every reachable concrete state and input.")
+    ("governance-attestation" "Digest-bound human or controller contract-review attestation.")
+    ("bounded-observation" "Bounded check over observed rows, finite history depths, sampled seeds, or trace runs.")))
+
 (defun lang-spec-value ()
   (axv:ax-map-of
    "language" (axv:make-ax-str "axiom-axl")
@@ -2025,6 +2059,13 @@
              "max-system-pairs" (axv:make-ax-int axsys:+max-pairs+)
              "max-system-trace-steps" (axv:make-ax-int axsys:+max-trace-steps+)
              "max-system-label-length" (axv:make-ax-int axsys:+max-label-length+)
+             "max-system-invariants" (axv:make-ax-int axsys:+max-system-invariants+)
+             "max-invariant-assumptions" (axv:make-ax-int axsys:+max-invariant-assumptions+)
+             "max-assumption-length" (axv:make-ax-int axsys:+max-assumption-length+)
+             "max-inv-expr-depth" (axv:make-ax-int axsys:+max-inv-expr-depth+)
+             "max-inv-expr-nodes" (axv:make-ax-int axsys:+max-inv-expr-nodes+)
+             "max-exclusions" (axv:make-ax-int axsys:+max-exclusions+)
+             "max-exclusion-reason-length" (axv:make-ax-int axsys:+max-exclusion-reason-length+)
              "max-relation-cases" (axv:make-ax-int axrel:+max-cases+)
              "max-smt-ast-nodes" (axv:make-ax-int axsmt:+max-ast-nodes+)
              "max-smt-bigint-digits" (axv:make-ax-int axsmt:+max-bigint-digits+)
@@ -2038,6 +2079,8 @@
    "logic-builtins" (catalog-entries->ax-vec (logic-builtins-catalog) "name" "doc" "signature")
    "dsl-macros" (catalog-entries->ax-vec (axl:dsl-macros-catalog) "name" "doc" "signature")
    "obligation-kinds" (catalog-entries->ax-vec (obligation-kinds-catalog) "kind" "doc")
+   "evidence-classes" (catalog-entries->ax-vec (evidence-classes-catalog) "class" "doc")
+   "exclusion-categories" (axv:seq->ax-vec (mapcar #'axv:kw axsys:+exclusion-categories+))
    "truth-values" (catalog-entries->ax-vec (truth-values-catalog) "truth" "doc")
    "scaffold-templates" (catalog-entries->ax-vec (scaffold-templates-catalog) "template" "doc")
    "cli-commands" (catalog-entries->ax-vec (cli-commands-catalog) "name" "doc" "signature")

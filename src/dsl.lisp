@@ -564,6 +564,16 @@
 (defun %coerce-to-ax-set (v)
   (axv:seq->ax-set (%seq-or-list-items v)))
 
+(defun %coerce-strict-seq->ax-vec (v context)
+  (cond
+    ((axv:ax-vec-p v) v)
+    ((axv:ax-list-p v) (axv:seq->ax-vec (axv:ax-list-items v)))
+    ((simple-vector-p v)
+     (axv:seq->ax-vec (loop for item across v collect (->ax item))))
+    ((and (consp v) (%proper-list-p v))
+     (axv:seq->ax-vec (mapcar #'->ax v)))
+    (t (axv:invalid! (format nil "~A expects a vector or non-empty proper list" context) nil))))
+
 ;;; ------------------------------------------------------------------
 ;;; Domain verbs matching stdlib/prelude.axl defaults
 
@@ -647,6 +657,10 @@
 
 (defun defharness (project-id &rest args)
   (let* ((opts (%kv-pairs->map args))
+         (has-exclusions (axv:ax-map-contains-kw? opts "exclusions"))
+         (exclusions (when has-exclusions
+                       (%coerce-strict-seq->ax-vec (axv:ax-map-get-kw opts "exclusions")
+                                                   "defharness :exclusions")))
          (specs (%coerce-to-ax-vec (axv:ax-map-get-kw opts "specs" (axv:ax-vec-of))))
          (tasks (%coerce-to-ax-vec (axv:ax-map-get-kw opts "tasks" (axv:ax-vec-of))))
          (obligations (%coerce-to-ax-vec (axv:ax-map-get-kw opts "obligations" (axv:ax-vec-of))))
@@ -668,6 +682,8 @@
                     "gates" gates
                     "events" events
                     "required-observations" req-obs))))
+    (when has-exclusions
+      (setf harness (axv:ax-map-assoc-kw harness "exclusions" exclusions)))
     (if *blobs-supplied-p*
         (axh:resolve-blob-bindings! harness *inputs*)
         harness)))
@@ -726,6 +742,21 @@
    (axv:ax-map-of "schema/version" (axv:make-ax-int 1)
                   "kind" (axv:kw "proof")
                   "id" (->ax id))))
+
+(defun defproof-law (id &rest args)
+  (let ((opts (%kv-pairs->map args)))
+    (when (axv:ax-map-contains-kw? opts "premise-witness?")
+      (let ((pw (axv:ax-map-get-kw opts "premise-witness?")))
+        (unless (and (axv:ax-bool-p pw) (axv:ax-bool-val pw))
+          (axv:invalid! "defproof-law requires :premise-witness? to be true when supplied"
+                        (axv:ax-map-of "reason" (axv:kw "invalid-premise-witness")
+                                       "premise-witness?" pw)))))
+    (when (axv:ax-map-contains-kw? opts "assumptions")
+      (setf opts (axv:ax-map-assoc-kw
+                  opts "assumptions"
+                  (%coerce-strict-seq->ax-vec (axv:ax-map-get-kw opts "assumptions")
+                                              "defproof-law :assumptions"))))
+    (defproof id (axv:ax-map-assoc-kw opts "premise-witness?" axv:+true+))))
 
 (defun defwitness (id &rest args)
   (axv:ax-map-merge
@@ -867,6 +898,12 @@
 (defun rejects (input)
   (responds input "rejected"))
 
+(defun performs (input output next-state &optional (effects nil effects-p))
+  (let ((eff-vec (if effects-p
+                     (%coerce-strict-seq->ax-vec effects "performs effects")
+                     (axv:ax-vec-of))))
+    (axv:ax-vec-of (->ax input) (->ax output) (->ax next-state) eff-vec)))
+
 (defun on-state (state &rest responses)
   (when (null responses)
     (axv:invalid! "on-state requires at least one response" nil))
@@ -874,15 +911,22 @@
     (axv:seq->ax-vec
      (loop for r in responses
            for rv = (->ax r)
-           do (unless (and (axv:ax-vec-p rv)
-                           (or (= (axv:ax-count rv) 2)
-                               (= (axv:ax-count rv) 3)))
-                (axv:invalid! "Expected [input output] or [input output next-state]" nil))
+           for n = (if (axv:ax-vec-p rv) (axv:ax-count rv) -1)
+           do (unless (or (= n 2) (= n 3) (= n 4))
+                (axv:invalid! "Expected [input output], [input output next-state], or [input output next-state effects]" nil))
            collect (let ((arr (axv:ax-vec-items rv)))
-                     (axv:ax-vec-of st
-                                    (svref arr 0)
-                                    (svref arr 1)
-                                    (if (= (length arr) 2) st (svref arr 2))))))))
+                     (case n
+                       (2 (axv:ax-vec-of st (svref arr 0) (svref arr 1) st))
+                       (3 (axv:ax-vec-of st (svref arr 0) (svref arr 1) (svref arr 2)))
+                       (4 (let ((nxt (svref arr 2))
+                                (effs (svref arr 3)))
+                            (unless (axv:ax-vec-p effs)
+                              (axv:invalid! "Expected effects vector as 4th element of performs response" nil))
+                            (axv:ax-vec-of st
+                                           (svref arr 0)
+                                           (svref arr 1)
+                                           (if (axv:ax-nil-p nxt) st nxt)
+                                           effs)))))))))
 
 (defun %system-requirement (id kind trace opts)
   (let ((base (axv:ax-map-of "id" (->ax id)
@@ -919,6 +963,79 @@
         (axv:ax-map-assoc-kw (axv:ax-map-dissoc-kw spec "behavior")
                              "transitions"
                              (axv:seq->ax-vec flat))))))
+
+(defun defcompleteness (&rest args)
+  (when (null args)
+    (axv:invalid! "defcompleteness requires :behavior with nonempty on-state groups" nil))
+  (let ((opts (%kv-pairs->map args)))
+    (when (axv:ax-map-contains-kw? opts "strict?")
+      (let ((sv (axv:ax-map-get-kw opts "strict?")))
+        (unless (and (axv:ax-bool-p sv) (axv:ax-bool-val sv))
+          (axv:invalid! "defcompleteness requires :strict? to be true when supplied"
+                        (axv:ax-map-of "reason" (axv:kw "contradictory-strict-flag")
+                                       "strict?" sv)))))
+    (dolist (seq-key '("rejections" "effects" "invariants" "exclusions"))
+      (when (axv:ax-map-contains-kw? opts seq-key)
+        (setf opts (axv:ax-map-assoc-kw
+                    opts seq-key
+                    (%coerce-strict-seq->ax-vec (axv:ax-map-get-kw opts seq-key)
+                                                (format nil "defcompleteness :~A" seq-key))))))
+    (defsystem (axv:ax-map-assoc-kw opts "strict?" axv:+true+))))
+
+(defun defsystem-invariant (id &rest args)
+  (let ((opts (%kv-pairs->map args)))
+    (loop for (k . nil) across (axv:ax-map-entries opts)
+          do (unless (and (axv:ax-kw-p k)
+                          (or (axv:kw-is k nil "when")
+                              (axv:kw-is k nil "assert")
+                              (axv:kw-is k nil "assumptions")))
+               (axv:invalid! "Unknown option in defsystem-invariant"
+                             (axv:ax-map-of "option" k))))
+    (unless (axv:ax-map-contains-kw? opts "when")
+      (axv:invalid! "defsystem-invariant requires :when predicate" nil))
+    (unless (axv:ax-map-contains-kw? opts "assert")
+      (axv:invalid! "defsystem-invariant requires :assert predicate" nil))
+    (let ((w (axv:ax-map-get-kw opts "when"))
+          (a (axv:ax-map-get-kw opts "assert")))
+      (when (or (axv:ax-nil-p w) (axv:ax-nil-p a))
+        (axv:invalid! "defsystem-invariant :when and :assert cannot be nil" nil))
+      (let ((base (axv:ax-map-of "id" (->ax id)
+                                 "when" w
+                                 "assert" a)))
+        (if (axv:ax-map-contains-kw? opts "assumptions")
+            (axv:ax-map-assoc-kw
+             base "assumptions"
+             (%coerce-strict-seq->ax-vec (axv:ax-map-get-kw opts "assumptions")
+                                         "defsystem-invariant :assumptions"))
+            base)))))
+
+(defun rejections-preserve-state (&key (id "rejections-preserve-state") (assumptions nil assumptions-p))
+  (if assumptions-p
+      (defsystem-invariant id
+        :when (vec :is-rejection)
+        :assert (vec := :next :state)
+        :assumptions (%coerce-strict-seq->ax-vec assumptions "rejections-preserve-state :assumptions"))
+      (defsystem-invariant id
+        :when (vec :is-rejection)
+        :assert (vec := :next :state))))
+
+(defun rejections-have-no-effects (&key (id "rejections-have-no-effects") (assumptions nil assumptions-p))
+  (if assumptions-p
+      (defsystem-invariant id
+        :when (vec :is-rejection)
+        :assert (vec :no-effects)
+        :assumptions (%coerce-strict-seq->ax-vec assumptions "rejections-have-no-effects :assumptions"))
+      (defsystem-invariant id
+        :when (vec :is-rejection)
+        :assert (vec :no-effects))))
+
+(defun defexclusion (id category reason &key (scope nil scope-p))
+  (let ((base (axv:ax-map-of "id" (->ax id)
+                             "category" (->ax category)
+                             "reason" (->ax reason))))
+    (if (and scope-p (not (ax-nil? scope)))
+        (axv:ax-map-assoc-kw base "scope" (->ax scope))
+        base)))
 
 (defun system-gate (project-id system &optional (model-blob :from-blobs))
   (let ((specs (vec (defspec "system" "r1" :accepted)))
@@ -1084,23 +1201,30 @@
   (let ((h (->ax harness)))
     (axv:check-strict-data! h)
     (axh:validate-harness! h)
-    (let ((resolved (axh:validate-harness!
-                     (axh:bind-auto-digests
-                      (axh:resolve-blob-bindings! h (axv:pairs->ax-map nil))))))
-      (axc:digest
-       (axv:ax-map-select-keys
-        resolved
-        '("schema/version" "project/id" "specs" "tasks" "obligations"
-          "rules" "invariants" "gates" "required-observations"))))))
+    (let* ((resolved (axh:validate-harness!
+                      (axh:bind-auto-digests
+                       (axh:resolve-blob-bindings! h (axv:pairs->ax-map nil)))))
+           (base-keys '("schema/version" "project/id" "specs" "tasks" "obligations"
+                        "rules" "invariants" "gates" "required-observations"))
+           (keys (if (axv:ax-map-contains-kw? resolved "exclusions")
+                     (append base-keys '("exclusions"))
+                     base-keys)))
+      (axc:digest (axv:ax-map-select-keys resolved keys)))))
 
 (defun %md-code (text)
   (with-output-to-string (out)
     (write-char #\` out)
-    (loop for ch across text
-          for code = (char-code ch)
-          do (if (or (< code 32) (= code 96) (= code 124) (<= 127 code 159))
-                 (format out "\\u~4,'0X" code)
-                 (write-char ch out)))
+    (let ((len (length text)))
+      (loop for ch across text
+            for code = (char-code ch)
+            for i from 0
+            do (if (or (< code 32) (<= 127 code 159) (= code 96) (= code 124)
+                       (find ch "<>&\\")
+                       (and (= code 32) (or (zerop i) (= i (1- len))))
+                       (<= #x200b code #x200f) (<= #x2028 code #x202e)
+                       (<= #x2060 code #x206f) (= code #xfeff))
+                   (format out "\\u~4,'0X" code)
+                   (write-char ch out))))
     (write-char #\` out)))
 
 (defun %md-label (val)
@@ -1122,6 +1246,23 @@
                (char= (char body (1- (length body))) #\Newline))
     (terpri out))
   (format out "```~%"))
+
+(defun %write-exclusions-table (out exclusions)
+  (when exclusions
+    (format out "~%## Declared Exclusions~%~%")
+    (format out "| ID | Category | Scope | Reason |~%| --- | --- | --- | --- |~%")
+    (dolist (ex exclusions)
+      (let* ((has-scope (and (axv:ax-map-p ex)
+                             (axv:ax-map-contains-kw? ex "scope")
+                             (not (ax-nil? (axv:ax-map-get-kw ex "scope")))))
+             (scope-cell (if has-scope
+                             (%md-code (%md-label (axv:ax-map-get-kw ex "scope")))
+                             "—")))
+        (format out "| ~A | ~A | ~A | ~A |~%"
+                (%md-code (%md-label (axv:ax-map-get-kw ex "id")))
+                (%md-code (%md-label (axv:ax-map-get-kw ex "category")))
+                scope-cell
+                (%md-code (%md-label (axv:ax-map-get-kw ex "reason"))))))))
 
 (defun %detect-and-validate-non-v2 (val)
   (unless (axv:ax-map-p val)
@@ -1162,7 +1303,9 @@
                  (tasks (ax-items (axv:ax-map-get-kw v "tasks" (axv:ax-vec-of))))
                  (obligations (ax-items (axv:ax-map-get-kw v "obligations" (axv:ax-vec-of))))
                  (bindings (when (axv:ax-map-contains-kw? v "blob-bindings")
-                             (ax-items (axv:ax-map-get-kw v "blob-bindings")))))
+                             (ax-items (axv:ax-map-get-kw v "blob-bindings"))))
+                 (exclusions (when (axv:ax-map-contains-kw? v "exclusions")
+                               (ax-items (axv:ax-map-get-kw v "exclusions")))))
             (with-output-to-string (out)
               (format out "# Axiom Contract Inspection: ~A~%~%" (%md-code pid))
               (when path-str
@@ -1206,6 +1349,7 @@
                           (%md-code (%md-label (axv:ax-map-get-kw ob "id")))
                           (%md-code (%md-label (axv:ax-map-get-kw ob "kind")))
                           (%md-code (%md-label (axv:ax-map-get-kw ob "observation-kind"))))))
+              (%write-exclusions-table out exclusions)
               (format out "~%## Common Lisp Source~%~%")
               (%write-fenced-block out "lisp" src-str)
               (format out "~%## Expanded Canonical v1 EDN~%~%")
@@ -1229,6 +1373,8 @@
                                (ax-items (axv:ax-map-get-kw v "declarations"))))
                       (invs (when (axv:ax-map-contains-kw? v "invariants")
                               (ax-items (axv:ax-map-get-kw v "invariants"))))
+                      (exclusions (when (axv:ax-map-contains-kw? v "exclusions")
+                                    (ax-items (axv:ax-map-get-kw v "exclusions"))))
                       (contract (when (axv:ax-map-contains-kw? v "contract")
                                   (axv:ax-map-get-kw v "contract"))))
                   (when decls
@@ -1244,6 +1390,7 @@
                     (dolist (inv invs)
                       (format out "| ~A |~%"
                               (%md-code (%md-label (axv:ax-map-get-kw inv "id"))))))
+                  (%write-exclusions-table out exclusions)
                   (when (and (axv:ax-map-p contract) (axv:ax-map-contains-kw? contract "tasks"))
                     (let ((tks (ax-items (axv:ax-map-get-kw contract "tasks"))))
                       (when tks

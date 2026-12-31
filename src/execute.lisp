@@ -29,6 +29,8 @@
     "src/axl.lisp"
     "src/dsl.lisp"
     "src/logic.lisp"
+    "src/relation.lisp"
+    "src/smt.lisp"
     "src/harness.lisp"
     "src/system.lisp"
     "src/histories.lisp"
