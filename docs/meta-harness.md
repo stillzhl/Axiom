@@ -1,16 +1,72 @@
-# Axiom `.axl` Meta-Harness Language & Native Common Lisp Runtime
+# Axiom Meta-Harness Language & Native Common Lisp Runtime
+
+> **`.axl` Deprecation Notice ([Spec 0019](../specs/0019-lisp-project-dsl/requirements.md)):**
+> `.axl` is **deprecated** in favor of **native Common Lisp (`axiom.dsl`)** paired
+> with the separate authoring-time emitter (`scripts/axiom-dsl-emit`), which
+> expands reviewed `.lisp` contracts into static, inspectable Canonical v1 `.edn`
+> data (with pure declarative `:blob-bindings` for candidate `--blob` receipts)
+> for the offline `axiom` evaluator.
+>
+> Project harnesses must be both **human-readable and programmable** in your
+> team's domain vocabulary, while preserving Axiom's strict trust boundary:
+> **the offline `axiom` evaluator never executes host Common Lisp as policy**
+> (passing `.lisp`, `.lsp`, `.cl`, or symlinks resolving to them fails closed
+> with exit `4`). Run `scripts/axiom-dsl-emit` only on reviewed, protected
+> contract revisions—never on untrusted candidate PRs. Start with the
+> [Native Common Lisp Project DSL walkthrough](../examples/lisp-project-dsl/README.md).
+> Existing `.axl` evaluation, scaffolds, and examples remain supported intact
+> during the transition window as the regression and equivalence oracle
+> (`./scripts/axiom lang-spec --format json` publishes the machine-readable
+> `axl-deprecation` status and retirement criteria).
 
 Axiom runs as a **Java-free standalone native executable** compiled with SBCL
-(`.cache/cl-out/bin/axiom`, zero JVM / zero Quicklisp dependencies) and
-provides the homoiconic **`.axl` symbolic meta-harness DSL**. Coding agents can
-author project-specific verification harnesses declaratively in `.axl`—capturing
-specifications, required runtime/simulation observations, stratified Horn-clause
-invariants, and fault-injection matrices—without ever evaluating arbitrary host
-code as policy.
+(`.cache/cl-out/bin/axiom`, zero JVM / zero Quicklisp dependencies). Teams can
+author project-specific verification harnesses in native Common Lisp
+(`axiom.dsl` -> static Canonical v1 `.edn`) or maintain existing `.axl`
+harnesses during transition—capturing specifications, required
+runtime/simulation observations, stratified Horn-clause invariants, finite
+systems, formal proofs, and fault-injection matrices—without the offline
+evaluator ever executing arbitrary host code as policy.
+
+## Native Common Lisp Project DSL (`axiom.dsl`, Recommended)
+
+Author contracts directly in `AXIOM.DSL.USER` (using standard Common Lisp
+`defun`, `defmacro`, `defparameter`, and `axiom.dsl` verbs such as `defharness`,
+`defspec`, `deftask`, `defobligation`, `defproof`, `defwitness`, `defrelation`,
+`defsystem`, `system-gate`, `history-gate`, `refinement-gate`, `defrule`, and
+`definvariant`), expand them once on a reviewed revision with
+`scripts/axiom-dsl-emit`, and evaluate the emitted static Canonical v1 `.edn`
+offline with `--blob` receipts:
+
+```sh
+# 1. Expand a reviewed Common Lisp contract into static Canonical v1 EDN (zero candidate blobs)
+./scripts/axiom-dsl-emit \
+  --input examples/lisp-project-dsl/contracts/service.lisp \
+  --format edn \
+  --output .cache/service.edn
+
+# 2. Emit a reviewer-friendly Markdown document showing source, contract/digest, obligations & EDN
+./scripts/axiom-dsl-emit \
+  --input examples/lisp-project-dsl/contracts/service.lisp \
+  --format markdown
+
+# 3. Validate and evaluate the pure Canonical v1 EDN offline with candidate blobs
+./scripts/axiom validate --input .cache/service.edn --format json
+./scripts/axiom evaluate --input .cache/service.edn \
+  --blob model=examples/system-completeness/good.json --format json
+```
+
+See the [Native Common Lisp Project DSL walkthrough](../examples/lisp-project-dsl/README.md)
+for all four flagship contracts (`pool.lisp`, `service.lisp`, `pass.lisp`, and
+`refined.lisp`), pure declarative `:blob-bindings`, and exact equivalence with
+the existing `.axl` oracles.
 
 ## Build a language for your project
 
-Start with the [project DSL walkthrough](../examples/project-dsl/README.md).
+For the legacy `.axl` transition oracle, see the
+[project DSL walkthrough](../examples/project-dsl/README.md); for the
+recommended native Common Lisp equivalent, see
+[`examples/lisp-project-dsl/contracts/pool.lisp`](../examples/lisp-project-dsl/README.md).
 The generated file contains both the language definition and a model written
 in it. Keep these in the project repository so reviewers can inspect changes
 to the rules separately from changes to the implementation.
@@ -61,30 +117,45 @@ The Common Lisp runtime strictly enforces Axiom's trust split:
     literals and non-set `#` dispatches rejected).
   - `kernel-v1.lisp`: Spec `0001` evaluator (`validate`, `evaluate`, `status`,
     `next`, `explain`) producing canonical deterministic `:decision/id` hashes.
-  - `axl.lisp` + embedded `stdlib/prelude.axl`: step-bounded pure Lisp
-    interpreter & hygienic macroexpander (`max-steps = 100000`,
-    `max-macro-depth = 64`, `max-call-depth = 64`, `max-eval-depth = 512`)
-    lowering modules strictly to Canonical v1 data (`check-strict-data!`).
+  - `dsl.lisp` (`axiom.dsl`): pure native Common Lisp authoring library
+    (`:cl` only, zero I/O, zero `cl:eval`/`cl:load`/`cl:compile`) providing
+    familiar project verbs, macros, and pure inspection/emission helpers
+    (`emit-edn`, `emit-json`, `contract-digest`, `inspect-markdown`) paired
+    with the separate authoring-time emitter `scripts/axiom-dsl-emit` (never
+    invoked by the offline `axiom` evaluator binary).
+  - `axl.lisp` + embedded `stdlib/prelude.axl` *(deprecated; retained during
+    transition as equivalence oracle)*: step-bounded pure Lisp interpreter &
+    hygienic macroexpander (`max-steps = 100000`, `max-macro-depth = 64`,
+    `max-call-depth = 64`, `max-eval-depth = 512`) lowering modules strictly to
+    Canonical v1 data (`check-strict-data!`).
   - `logic.lisp`: Kleene $K_3$ 3-valued stratified Datalog engine.
   - `system.lisp`: finite deterministic model comparison and trace replay.
   - `histories.lisp` and `refinement.lisp` check observed runs, fault controls and reachable concrete transitions.
-  - `harness.lisp`: `:schema/version 2` validator, `:auto` digest binding, claim
+  - `harness.lisp`: `:schema/version 2` validator, pure declarative
+    `:blob-bindings` validator/resolver, `:auto` digest binding, claim
     quarantine, obligation evaluator, counterexample explainer, query engine,
     Spec-0001 lowering, templates (`scaffold`), and machine-readable catalog
-    (`lang-spec`).
+    (`lang-spec`, including structured `:axl-deprecation` metadata).
   - `git.lisp`, `runner.lisp`, `github.lisp`, `policy.lisp`, `capability.lisp`,
     `gate.lisp`, `ledger.lisp`, `execute.lisp`: pure Spec `0002`–`0006` kernel
-    modules.
+    modules (protecting `src/dsl.lisp`, `scripts/axiom-dsl-emit`, `src/axl.lisp`,
+    and `stdlib/prelude.axl` in `+kernel-paths+`).
 - **Explicit adapters & CLI (`src/adapters/*.lisp`, `src/supervisor.lisp`, `src/cli.lisp`)**:
   - Symlink-safe filesystem primitives (`lstat`/`readlink`), bounded dual-stream
     subprocesses with `SIGKILL` deadlines, thin `sb-alien` FFI bindings to
     `libsqlite3.so.0` (WAL + `BEGIN IMMEDIATE` leases/outbox + forward schema
     migrations `v1..v5`), GET-only `curl` GitHub observer, isolated worktrees,
-    process supervisor, and CLI (`0`/`2`/`3`/`4`/`5`, `--format edn|json`).
+    process supervisor, and CLI (`0`/`2`/`3`/`4`/`5`, `--format edn|json`,
+    failing closed with exit `4` on `.lisp`/`.lsp`/`.cl` paths or symlinks).
 
-## `.axl` Language Reference
+## `.axl` Language Reference *(Deprecated — Transition Oracle)*
 
-Introspect the live schema, forms, and bounds directly from the binary:
+> `.axl` is deprecated in favor of native Common Lisp (`axiom.dsl` +
+> `scripts/axiom-dsl-emit` -> Canonical v1 `.edn`). Existing `.axl` modules
+> remain supported during the transition window as the regression and
+> equivalence oracle; see [examples/lisp-project-dsl/README.md](../examples/lisp-project-dsl/README.md).
+
+Introspect the live schema, forms, bounds, and `:axl-deprecation` status directly from the binary:
 
 ```sh
 ./scripts/axiom lang-spec --format json

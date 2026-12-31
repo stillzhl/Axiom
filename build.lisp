@@ -57,6 +57,7 @@
                     "src/refinement.lisp"
                     "src/harness.lisp"
                     "src/review.lisp"
+                    "src/dsl.lisp"
                     "src/ingest.lisp"
                     "src/git.lisp"
                     "src/runner.lisp"

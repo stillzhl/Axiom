@@ -23,6 +23,7 @@
                  "refinement.lisp"
                  "harness.lisp"
                  "review.lisp"
+                 "dsl.lisp"
                  "ingest.lisp"
                  "git.lisp"
                  "runner.lisp"

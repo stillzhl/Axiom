@@ -27,6 +27,7 @@
     "src/reader.lisp"
     "src/kernel-v1.lisp"
     "src/axl.lisp"
+    "src/dsl.lisp"
     "src/logic.lisp"
     "src/harness.lisp"
     "src/system.lisp"
@@ -41,6 +42,7 @@
     "src/execute.lisp"
     "src/adapters/store.lisp"
     "stdlib/prelude.axl"
+    "scripts/axiom-dsl-emit"
     "examples/system-completeness/service.axl"
     "build.lisp"))
 

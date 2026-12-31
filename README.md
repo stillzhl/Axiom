@@ -8,7 +8,9 @@
 
 Axiom is a local CLI that checks test reports, execution traces and repository
 changes against explicit rules. It can also prove properties of behavior you
-model in `.axl`. Your agent, CI job and reviewer see the same decision and
+model in Common Lisp ([`axiom.dsl`](examples/lisp-project-dsl/README.md),
+expanded into Canonical v1 `.edn`; legacy `.axl` remains supported during
+transition). Your agent, CI job and reviewer see the same decision and
 evidence. No LLM or API key required.
 
 Axiom returns **allow** (0) when the required checks pass, **deny** (2) on a
@@ -45,21 +47,22 @@ binary predates `prove`. From the repository root, run the following.
 
 ```sh
 mkdir -p .cache
-cat > .cache/worker-limit.axl <<'AXL'
-(let [can-start [:<= :active :limit]]
+cat > .cache/worker-limit.lisp <<'LISP'
+(let ((can-start #(:<= :active :limit)))
   (defproof "synth-worker-limit"
-    :sorts {:active :int :limit :int :next :int}
-    :premise [:and [:> :limit 0] [:>= :active 0] [:<= :active :limit]
-               [:= :next [:ite can-start [:+ :active 1] :active]]]
-    :conclusion [:<= :next :limit]))
-AXL
-./scripts/axiom prove --input .cache/worker-limit.axl --format json
+    :sorts (dict :active :int :limit :int :next :int)
+    :premise (vec :and #(:> :limit 0) #(:>= :active 0) #(:<= :active :limit)
+                  (vec := :next (vec :ite can-start #(:+ :active 1) :active)))
+    :conclusion #(:<= :next :limit)))
+LISP
+./scripts/axiom-dsl-emit --input .cache/worker-limit.lisp --output .cache/worker-limit.edn
+./scripts/axiom prove --input .cache/worker-limit.edn --format json
 ```
 
 The first run exits 2. Look for `counterexample-found` and the values in
-`declarations[0].model`. Change only the first line of the file to
-`(let [can-start [:< :active :limit]]` and rerun the last command. The same
-property now returns `proved` (exit 0).
+`declarations[0].model`. Change only the first line of `.cache/worker-limit.lisp`
+to `(let ((can-start #(:< :active :limit)))`, re-emit `.cache/worker-limit.edn`,
+and rerun `prove`. The same property now returns `proved` (exit 0).
 
 </details>
 
@@ -111,29 +114,41 @@ AXIOM_BIN="$PWD/.cache/bin/axiom" python3 -I integrations/pytest/guard.py before
 
 ## Define correctness in project terms
 
-Axiom is a **meta-harness** for building your own correctness checks. Define
-a small domain-specific language (DSL) in `.axl` using your team's terms.
-Developers, agents and CI use the same local CLI to prove properties of the
-model and check execution traces, repository changes and test reports.
-No LLM or API key required.
+Axiom is a **meta-harness** for building your own correctness checks. Project
+harnesses must be both **human-readable and programmable** in your team's domain
+vocabulary—authored in **native Common Lisp (`axiom.dsl`)** and expanded once on
+reviewed revisions via `scripts/axiom-dsl-emit` into static, inspectable
+Canonical v1 `.edn` data (with declarative `:blob-bindings` for candidate
+`--blob` receipts). The offline `axiom` evaluator **never executes host Common
+Lisp as policy**; developers, agents, and CI evaluate pure canonical data with
+no LLM or API key required.
+
+> **`.axl` Deprecation Notice:** `.axl` is **deprecated** in favor of native
+> Common Lisp (`axiom.dsl` + `scripts/axiom-dsl-emit` -> Canonical v1 `.edn`;
+> see [Spec 0019](specs/0019-lisp-project-dsl/requirements.md) and the
+> [Common Lisp Project DSL walkthrough](examples/lisp-project-dsl/README.md)).
+> Existing `.axl` examples and commands below remain supported intact during the
+> transition window as the regression and equivalence oracle.
 
 In a worker pool, the reviewer needs to know which states are allowed,
 what an operation must preserve and whether it can ever change the count.
 
 ```lisp
-(def assume           [:and [:> :limit 0] (within-limit :active)])
-(def must-always      (within-limit :next))
-(def must-be-possible [:not [:= :next :active]])
+(defparameter *assume*           (vec :and (vec :> :limit 0) (within-limit :active)))
+(defparameter *must-always*      (within-limit :next))
+(defparameter *must-be-possible* (vec :not (vec := :next :active)))
 
-(def operations
-  [(reserve "start" 1)
-   (release "finish" 1)])
+(defparameter *operations*
+  (list (reserve "start" 1)
+        (release "finish" 1)))
 ```
 
 The project defines `within-limit`, `reserve` and `release`. Run
-`axiom evaluate --format markdown` with the project file to see each rule
-expanded alongside its evidence. For example, the generated review for
-`start` distinguishes three questions.
+`scripts/axiom-dsl-emit --format markdown` on reviewed `.lisp` contracts to
+inspect the Lisp source alongside its canonical `.edn` expansion and digest, or
+`axiom evaluate --format markdown` on emitted `.edn` (or legacy `.axl`) with
+candidate `--blob` inputs to see each rule expanded alongside its evidence. For
+example, the generated review for `start` distinguishes three questions.
 
 | Review question | What the check establishes |
 | --- | --- |
@@ -141,10 +156,11 @@ expanded alongside its evidence. For example, the generated review for
 | Could the rule simply prevent every start? | A witness shows a start from zero to one at capacity one. |
 | Does the code follow the rule? | At the sample capacity of two, six observed calls must match the model. A third worker triggers a denial even when the proof passes. |
 
-[Build your first project DSL](examples/project-dsl/README.md) ·
+[Build a Common Lisp project DSL (Recommended)](examples/lisp-project-dsl/README.md) ·
+[Legacy `.axl` project DSL oracle](examples/project-dsl/README.md) ·
 [Define a system and replay a failed handover](examples/system-completeness/README.md) ·
 [Catch a hidden counter bug](examples/history-checks/README.md#what-happens-on-tap-five) ·
-[Explore the AXL language](docs/meta-harness.md)
+[Meta-harness & `.axl` deprecation guide](docs/meta-harness.md)
 
 ## What Axiom Stops
 
@@ -439,8 +455,12 @@ modes and 1 verified clean baseline:
 
 ## How Axiom Works
 
-Axiom ships as a native Common Lisp (SBCL) binary. Its `.axl` language defines
-contracts, tasks and invariants. The optional pytest integration uses Python.
+Axiom ships as a native Common Lisp (SBCL) binary. Reviewed Common Lisp
+contracts (`axiom.dsl`) expand once via `scripts/axiom-dsl-emit` into static
+Canonical v1 `.edn` harnesses (with declarative `:blob-bindings` for candidate
+`--blob` inputs), while deprecated `.axl` modules remain supported during the
+transition window as an equivalence oracle. The offline evaluator never executes
+host Common Lisp as policy. The optional pytest integration uses Python.
 
 The Nomos rules subsystem uses stratified Datalog and three-valued Kleene
 $K_3$ logic to distinguish missing evidence from a demonstrated violation.
@@ -455,7 +475,7 @@ add a `:formal-proof` obligation to the harness and pass
 
 ```mermaid
 flowchart LR
-    Contracts["Contracts & Policies<br/>(.axl / .edn)"] --> Ledger["Hash-Chained<br/>SQLite Ledger"]
+    Contracts["Contracts & Policies<br/>(.edn from axiom.dsl; deprecated .axl)"] --> Ledger["Hash-Chained<br/>SQLite Ledger"]
     Obs["Observations<br/>(Git, GitHub, Traces, Digested Runs)"] --> Ledger
     Ledger --> Eval["Nomos + Kleene K3<br/>Pure Evaluator"]
     Eval -->|"0 :allow"| Sup["Guarded Worktree<br/>Supervisor (run-task)"]
@@ -471,8 +491,9 @@ For a [human review](examples/project-dsl/README.md#review-the-proof),
 
 | Area | Commands | Purpose |
 | --- | --- | --- |
+| Authoring emitter (reviewed revisions only) | `scripts/axiom-dsl-emit` | Expand reviewed Common Lisp (`axiom.dsl`) contracts into static Canonical v1 `.edn`, `.json`, or side-by-side Markdown review documents |
 | Symbolic checks | `prove`, `check-relation` | Prove properties with Z3 or check coverage and invariants over a finite table |
-| Meta-harness & Nomos | `lang-spec`, `scaffold`, `validate`, `evaluate`, `status`, `next`, `explain`, `query`, `macroexpand`, `lower-v1` | Author, validate, plan, query, and evaluate `.axl` harnesses and Spec-0001 `.edn` scenarios |
+| Meta-harness & Nomos | `lang-spec`, `scaffold`, `validate`, `evaluate`, `status`, `next`, `explain`, `query`, `macroexpand`, `lower-v1` | Validate, plan, query, and evaluate Canonical v1 `.edn` harnesses (and deprecated `.axl` transition oracles) and Spec-0001 `.edn` scenarios |
 | Agent & test bridges | `ingest`, `agent-gate` | Parse JUnit XML, `go test -json`, and JSONL traces into digested events; emit prompt-escape-safe stop-gate decisions |
 | Local observations | `observe-git`, `digest`, `run` | Capture symlink-safe Git state, raw-byte SHA-256 artifact digests, and pinned bounded probes |
 | GitHub & PR gate | `observe-github`, `check-pr`, `gate`, `publish-check`, `policy-approve` | GET-only PR observation, policy digest pinning, bypass-resistant gate evaluation, and governance approvals |
@@ -484,14 +505,18 @@ For a [human review](examples/project-dsl/README.md#review-the-proof),
 - `0` — `:allow`, valid schema/report, or valid replay
 - `2` — `:deny` (violated obligation, counterexample, or impossible proof premise)
 - `3` — `:defer` (missing, stale, incomplete, or untrusted evidence, or solver `unknown`)
-- `4` — Invalid input (malformed EDN/AXL, non-stratified negation, missing/bad CLI flags)
+- `4` — Invalid input (malformed EDN/AXL, `.lisp`/`.lsp`/`.cl` source or symlink passed to offline evaluator, non-stratified negation, missing/bad CLI flags)
 - `5` — Operational failure (tampered ledger/bundle, incomplete provider pagination, subprocess timeout)
 
 ## Honest Guarantees & Limits
 
-- **No consumer code as policy:** Policies and `.axl` modules execute inside a
-  step-bounded pure interpreter (`*read-eval* nil`, zero host `eval`, zero I/O,
-  zero FFI).
+- **No consumer code as policy:** The offline `axiom` evaluator **never
+  executes host Common Lisp as policy** (`.lisp`/`.lsp`/`.cl` paths and symlinks
+  fail closed with exit `4`). Reviewed Common Lisp contracts (`axiom.dsl`)
+  expand once via `scripts/axiom-dsl-emit` on trusted/protected revisions into
+  static Canonical v1 `.edn` data with pure declarative `:blob-bindings`, while
+  deprecated `.axl` transition modules execute inside a step-bounded pure
+  interpreter (`*read-eval* nil`, zero host `eval`, zero I/O, zero FFI).
 - **Tests and trace rules** cover observed executions. A successful `defproof`
   covers the stated property for all inputs satisfying its premises.
   Axiom rejects impossible premises (`deny`), defers on solver `unknown` and
@@ -505,7 +530,8 @@ For a [human review](examples/project-dsl/README.md#review-the-proof),
 
 ## Documentation & Specifications
 
-- [Meta-Harness `.axl` Language Reference](docs/meta-harness.md) & [Circuit Breaker Showcase](examples/circuit-breaker/README.md)
+- [Native Common Lisp Project DSL Walkthrough](examples/lisp-project-dsl/README.md) & [Spec 0019 (`axiom.dsl` & `.axl` Deprecation)](specs/0019-lisp-project-dsl/requirements.md)
+- [Meta-Harness Language Reference (Native CL & Deprecated `.axl`)](docs/meta-harness.md) & [Circuit Breaker Showcase](examples/circuit-breaker/README.md)
 - [Architecture & Trust Boundaries](docs/architecture.md) & [Offline Protocol](docs/protocol.md)
 - [Delivery Roadmap](docs/roadmap.md) & [Self-Hosting Stages](docs/self-hosting.md)
 - [Native CL Full Cutover Spec (0008)](specs/0008-cl-full-cutover/requirements.md) & [Native Self-Hosting Proof](docs/self-hosting/spec-0008-cl-cutover.md)

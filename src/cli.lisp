@@ -73,7 +73,7 @@
     "message" (axv:make-ax-str
                (concatenate 'string
                             "axiom {macroexpand|lower-v1} --input MODULE.axl"
-                            " | axiom query --input MODULE.axl --goal EXPR"
+                            " | axiom query --input PATH [--blob name=path ...] --goal EXPR"
                             " | axiom scaffold [--template distributed-systems|default|state-machine|api-authz|db-migration|project-dsl|system-completeness] [--project-id ID]"
                             " | axiom lang-spec")))))
 
@@ -189,7 +189,94 @@
                                    "path" (axv:make-ax-str path))))
     (subseq buf 0 n)))
 
+(defconstant +max-symlink-hops+ 16)
+
+(defparameter +lisp-reject-message+
+  "Offline evaluator never executes Common Lisp source as policy; expand reviewed .lisp contracts into canonical .edn data with scripts/axiom-dsl-emit")
+
+(defun lisp-suffix-p (path)
+  (when (stringp path)
+    (let* ((trimmed (string-right-trim "/" path))
+           (len (length trimmed)))
+      (or (and (>= len 5) (string-equal ".lisp" trimmed :start2 (- len 5)))
+          (and (>= len 4) (string-equal ".lsp" trimmed :start2 (- len 4)))
+          (and (>= len 3) (string-equal ".cl" trimmed :start2 (- len 3)))))))
+
+(defun components->abs-path (rev-components)
+  (if (null rev-components)
+      "/"
+      (concatenate 'string "/" (axv:str-join "/" (reverse rev-components)))))
+
+(defun split-nonempty-segments (path)
+  (remove-if (lambda (s) (zerop (length s)))
+             (axv:str-split path #\/)))
+
+(defun reject-lisp-source! (path)
+  (unless (stringp path)
+    (return-from reject-lisp-source! nil))
+  (when (lisp-suffix-p path)
+    (axv:invalid! +lisp-reject-message+
+                  (axv:ax-map-of "path" (axv:make-ax-str path))))
+  (when (zerop (length path))
+    (return-from reject-lisp-source! nil))
+  (let* ((abs-p (char= (char path 0) #\/))
+         (resolved (if abs-p
+                       nil
+                       (nreverse (split-nonempty-segments (sb-posix:getcwd)))))
+         (remaining (split-nonempty-segments path))
+         (seen-symlinks (make-hash-table :test #'equal))
+         (hops 0))
+    (loop while remaining
+          for seg = (pop remaining)
+          do (cond
+               ((string= seg ".") nil)
+               ((string= seg "..")
+                (when resolved (pop resolved)))
+               (t
+                (let* ((cand-rev (cons seg resolved))
+                       (cand-path (components->abs-path cand-rev)))
+                  (when (and (null remaining) (lisp-suffix-p cand-path))
+                    (axv:invalid! +lisp-reject-message+
+                                  (axv:ax-map-of "path" (axv:make-ax-str cand-path))))
+                  (let ((kind (handler-case (axfs:lstat-kind cand-path)
+                                (axv:axiom-error (e)
+                                  (let* ((det (axv:axiom-error-details e))
+                                         (eno (and (axv:ax-map-p det) (axv:ax-map-get-kw det "errno"))))
+                                    (if (and (axv:ax-int-p eno) (= (axv:ax-int-val eno) sb-posix:eloop))
+                                        (axv:invalid! "Symlink loop detected while inspecting input path"
+                                                      (axv:ax-map-of "path" (axv:make-ax-str path)))
+                                        nil))))))
+                    (cond
+                      ((eq kind :symlink)
+                       (let ((state-key (cons cand-path (copy-list remaining))))
+                         (when (gethash state-key seen-symlinks)
+                           (axv:invalid! "Symlink loop detected while inspecting input path"
+                                         (axv:ax-map-of "path" (axv:make-ax-str path))))
+                         (when (>= hops +max-symlink-hops+)
+                           (axv:invalid! "Symlink hop limit exceeded while inspecting input path"
+                                         (axv:ax-map-of "path" (axv:make-ax-str path)
+                                                        "limit" (axv:make-ax-int +max-symlink-hops+))))
+                         (setf (gethash state-key seen-symlinks) t)
+                         (incf hops))
+                       (let ((target (axfs:readlink-raw cand-path)))
+                         (when (and (null remaining) (lisp-suffix-p target))
+                           (axv:invalid! +lisp-reject-message+
+                                         (axv:ax-map-of "path" (axv:make-ax-str target))))
+                         (when (and (plusp (length target)) (char= (char target 0) #\/))
+                           (setf resolved nil))
+                         (setf remaining (nconc (split-nonempty-segments target) remaining))))
+                      ((null kind)
+                       (return-from reject-lisp-source! nil))
+                      (t
+                       (setf resolved cand-rev))))))))
+    (let ((final-path (components->abs-path resolved)))
+      (when (lisp-suffix-p final-path)
+        (axv:invalid! +lisp-reject-message+
+                      (axv:ax-map-of "path" (axv:make-ax-str final-path)))))
+    nil))
+
 (defun read-input-text (path &key (io-error-kind :operational) (io-error-msg "Cannot read input file"))
+  (reject-lisp-source! path)
   (let ((bytes (read-bounded-bytes path :io-error-kind io-error-kind :io-error-msg io-error-msg)))
     (axr:decode-strict-utf8! bytes)))
 
@@ -203,10 +290,11 @@
        (string-equal ".axl" (subseq path (- (length path) 4)))))
 
 (defun load-scenario-or-harness! (path &key inputs max-steps)
+  (reject-lisp-source! path)
   (let ((txt (read-input-text path :io-error-kind :operational :io-error-msg "Cannot read input file")))
     (if (axl-path-p path)
         (axl:eval-module-to-data txt :inputs inputs :max-steps max-steps)
-        (axr:read-strict-data txt))))
+        (axh:resolve-blob-bindings! (axr:read-strict-data txt) inputs))))
 
 (defun extract-format-flag (args)
   "Split --format out of ARGS. Dispatch checks command-specific formats."
@@ -332,14 +420,16 @@
 
 (defun cmd-validate (operands)
   (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
-      (let ((val (load-scenario-or-harness! (second operands))))
-        (if (axh:is-v2-harness-p val)
-            (progn
-              (axh:validate-harness! (axh:bind-auto-digests val))
-              (values 0 (axv:ax-map-of "valid?" axv:+true+ "mode" (axv:kw "offline-meta-harness"))))
-            (progn
-              (axk1:validate-scenario! val)
-              (values 0 (axv:ax-map-of "valid?" axv:+true+ "mode" (axv:kw "offline-advisory"))))))
+      (progn
+        (reject-lisp-source! (second operands))
+        (let ((val (load-scenario-or-harness! (second operands))))
+          (if (axh:is-v2-harness-p val)
+              (progn
+                (axh:validate-harness! (axh:bind-auto-digests val))
+                (values 0 (axv:ax-map-of "valid?" axv:+true+ "mode" (axv:kw "offline-meta-harness"))))
+              (progn
+                (axk1:validate-scenario! val)
+                (values 0 (axv:ax-map-of "valid?" axv:+true+ "mode" (axv:kw "offline-advisory")))))))
       (usage)))
 
 (defun cmd-evaluate (operands fmt)
@@ -357,6 +447,7 @@
            (max-steps (when (gethash "--max-steps" opts)
                         (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
            (blob-specs (gethash "--blob" multis)))
+      (reject-lisp-source! input-path)
       (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
         (let* ((val (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps))
                (solve-fn (when (and (axh:is-v2-harness-p val) z3-path)
@@ -389,42 +480,56 @@
                               :multi-flags '("--blob"))
     (unless (and valid (gethash "--input" opts))
       (return-from cmd-report (usage)))
-    (multiple-value-bind (inputs digests) (load-blobs! (gethash "--blob" multis))
-      (let* ((val (load-scenario-or-harness! (gethash "--input" opts) :inputs inputs))
-             (id (gethash "--decision" opts))
-             (blobs (unless (axv:ax-empty-p digests) digests)))
-        (values 0
-                (if (axh:is-v2-harness-p val)
-                    (ecase command
-                      (:status (axh:status-harness val :blob-digests blobs))
-                      (:next (axh:next-harness val :blob-digests blobs))
-                      (:explain (axh:explain-harness val id :blob-digests blobs)))
-                    (ecase command
-                      (:status (axk1:status-report val))
-                      (:next (axk1:next-report val))
-                      (:explain (axk1:explain-decision (axk1:evaluate val) id)))))))))
+    (let ((input-path (gethash "--input" opts)))
+      (reject-lisp-source! input-path)
+      (multiple-value-bind (inputs digests) (load-blobs! (gethash "--blob" multis))
+        (let* ((val (load-scenario-or-harness! input-path :inputs inputs))
+               (id (gethash "--decision" opts))
+               (blobs (unless (axv:ax-empty-p digests) digests)))
+          (values 0
+                  (if (axh:is-v2-harness-p val)
+                      (ecase command
+                        (:status (axh:status-harness val :blob-digests blobs))
+                        (:next (axh:next-harness val :blob-digests blobs))
+                        (:explain (axh:explain-harness val id :blob-digests blobs)))
+                      (ecase command
+                        (:status (axk1:status-report val))
+                        (:next (axk1:next-report val))
+                        (:explain (axk1:explain-decision (axk1:evaluate val) id))))))))))
 
 (defun cmd-macroexpand (operands)
   (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
-      (let ((txt (read-input-text (second operands) :io-error-kind :operational :io-error-msg "Cannot read input file")))
-        (values 0 (axl:expand-module txt)))
+      (progn
+        (reject-lisp-source! (second operands))
+        (let ((txt (read-input-text (second operands) :io-error-kind :operational :io-error-msg "Cannot read input file")))
+          (values 0 (axl:expand-module txt))))
       (usage-0007)))
 
 (defun cmd-query (operands)
-  (let ((opts (parse-flag-pairs operands '("--input" "--goal"))))
-    (if (and opts (gethash "--input" opts) (gethash "--goal" opts))
-        (let* ((txt (read-input-text (gethash "--input" opts)
-                                     :io-error-kind :operational
-                                     :io-error-msg "Cannot read input file"))
-               (harness (axl:eval-module-to-data txt))
-               (goal (axl:eval-goal-form (gethash "--goal" opts))))
-          (values 0 (axh:query-harness harness goal)))
-        (usage-0007))))
+  (multiple-value-bind (opts multis ok-p)
+      (parse-multi-flag-pairs operands
+                              '("--input" "--goal" "--max-steps")
+                              :multi-flags '("--blob"))
+    (unless (and ok-p (gethash "--input" opts) (gethash "--goal" opts))
+      (return-from cmd-query (usage-0007)))
+    (let* ((input-path (gethash "--input" opts))
+           (goal-str (gethash "--goal" opts))
+           (max-steps (when (gethash "--max-steps" opts)
+                        (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
+           (blob-specs (gethash "--blob" multis)))
+      (reject-lisp-source! input-path)
+      (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
+        (declare (ignore blob-digests))
+        (let ((harness (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps))
+              (goal (axl:eval-goal-form goal-str)))
+          (values 0 (axh:query-harness harness goal)))))))
 
 (defun cmd-lower-v1 (operands)
   (if (and (= (length operands) 2) (string= (first operands) "--input") (stringp (second operands)))
-      (let ((val (load-scenario-or-harness! (second operands))))
-        (values 0 (axh:lower-harness-to-v1 val)))
+      (progn
+        (reject-lisp-source! (second operands))
+        (let ((val (load-scenario-or-harness! (second operands))))
+          (values 0 (axh:lower-harness-to-v1 val))))
       (usage-0007)))
 
 (defun cmd-scaffold (operands fmt)
@@ -1194,6 +1299,7 @@
            (max-steps (when (gethash "--max-steps" opts)
                         (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
            (blob-specs (gethash "--blob" multis)))
+      (reject-lisp-source! input-path)
       (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
         (let* ((val (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps))
                (solve-fn (when (and (axh:is-v2-harness-p val) z3-path)
@@ -1245,6 +1351,7 @@
            (max-steps (when (gethash "--max-steps" opts)
                         (parse-pos-int-flag! (gethash "--max-steps" opts) "--max-steps")))
            (blob-specs (gethash "--blob" multis)))
+      (reject-lisp-source! input-path)
       (multiple-value-bind (inputs blob-digests) (load-blobs! blob-specs)
         ;; Evaluate and validate suite upfront before probing Z3 so invalid inputs always exit 4.
         (let* ((raw-data (load-scenario-or-harness! input-path :inputs inputs :max-steps max-steps))
@@ -1266,17 +1373,21 @@
   (let ((opts (parse-flag-pairs operands '("--model" "--rows"))))
     (unless (and opts (gethash "--model" opts) (gethash "--rows" opts))
       (return-from cmd-check-relation (usage-0012)))
-    (let* ((model (load-scenario-or-harness! (gethash "--model" opts)))
-           (rows (read-input (gethash "--rows" opts)
-                             :io-error-kind :operational
-                             :io-error-msg "Cannot read relation rows file"))
-           (rep (axrel:check model rows))
-           (res (axv:ax-map-get-kw rep "result"))
-           (code (cond
-                   ((axv:kw-is res nil "allow") 0)
-                   ((axv:kw-is res nil "deny") 2)
-                   (t 3))))
-      (values code rep))))
+    (let ((model-path (gethash "--model" opts))
+          (rows-path (gethash "--rows" opts)))
+      (reject-lisp-source! model-path)
+      (reject-lisp-source! rows-path)
+      (let* ((model (load-scenario-or-harness! model-path))
+             (rows (read-input rows-path
+                               :io-error-kind :operational
+                               :io-error-msg "Cannot read relation rows file"))
+             (rep (axrel:check model rows))
+             (res (axv:ax-map-get-kw rep "result"))
+             (code (cond
+                     ((axv:kw-is res nil "allow") 0)
+                     ((axv:kw-is res nil "deny") 2)
+                     (t 3))))
+        (values code rep)))))
 
 ;;; ------------------------------------------------------------------
 ;;; Top-Level Dispatcher & Standalone Binary Entrypoint
