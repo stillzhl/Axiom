@@ -717,18 +717,38 @@
                   (format-code-pointer (field comp "code"))
                   (system-text (field comp "status"))))
         (terpri out)
+        (let ((dep-rows
+                (loop for comp in comps
+                      append (loop for dep in (items (field comp "depends-on"))
+                                   collect (cons comp dep)))))
+          (when dep-rows
+            (format out "### Component dependencies~%~%")
+            (format out "| Source | Target | Relationship |~%| --- | --- | --- |~%")
+            (dolist (pair dep-rows)
+              (let* ((src (car pair))
+                     (dep (cdr pair))
+                     (tid (field dep "target"))
+                     (tname (field dep "target-name")))
+                (format out "| ~A | ~A~A | ~A |~%"
+                        (system-text (field src "id"))
+                        (system-text tid)
+                        (if tname (format nil " (~A)" (system-text tname)) "")
+                        (system-text (field dep "relationship")))))
+            (terpri out)))
         (if (> (length comps) 16)
             (format out "Architecture diagram omitted above 16 components. See the table above.~%")
             (let ((aliases (make-hash-table :test #'equal))
                   (caller-ids (make-hash-table :test #'equal))
+                  (comp-idx-by-id (make-hash-table :test #'equal))
                   (caller-order nil)
                   (failed-indices nil))
-              (dolist (comp comps)
-                (let ((cstr (label (field comp "caller"))))
-                  (unless (gethash cstr caller-ids)
-                    (let ((uid (format nil "U~D" (length caller-order))))
-                      (setf (gethash cstr caller-ids) uid)
-                      (push (cons uid (field comp "caller")) caller-order)))))
+              (loop for comp in comps for i from 0
+                    do (setf (gethash (label (field comp "id")) comp-idx-by-id) i)
+                       (let ((cstr (label (field comp "caller"))))
+                         (unless (gethash cstr caller-ids)
+                           (let ((uid (format nil "U~D" (length caller-order))))
+                             (setf (gethash cstr caller-ids) uid)
+                             (push (cons uid (field comp "caller")) caller-order)))))
               (setf caller-order (nreverse caller-order))
               (format out "```mermaid~%flowchart LR~%")
               (dolist (pair caller-order)
@@ -743,6 +763,12 @@
                     for uid = (gethash (label (field comp "caller")) caller-ids)
                     do (format out "    ~A -->|\"~A\"| C~D~%"
                                uid (diagram-label (field comp "relationship") aliases) i))
+              (loop for comp in comps for i from 0
+                    do (dolist (dep (items (field comp "depends-on")))
+                         (let ((j (gethash (label (field dep "target")) comp-idx-by-id)))
+                           (when j
+                             (format out "    C~D -.->|\"~A\"| C~D~%"
+                                     i (diagram-label (field dep "relationship") aliases) j)))))
               (when failed-indices
                 (format out "    classDef failed fill:#fde2e2,stroke:#b91c1c,stroke-width:2px,color:#7f1d1d~%")
                 (dolist (fi (nreverse failed-indices))
@@ -1023,7 +1049,7 @@
 (defun review-markdown (harness decision)
   (let ((review-proj (axarch:project-failure-review harness decision)))
     (with-output-to-string (out)
-      (format out "# Visual failure review for ~A~%~%**~A**~%~%"
+      (format out "# C4 architecture & failure-injection review for ~A~%~%**~A**~%~%"
               (code (label (field decision "project/id")))
               (string-upcase (label (field decision "verdict"))))
       (format out "> Verdicts are computed exclusively by Axiom's offline evaluator; this visual view is advisory.~%")
@@ -1072,8 +1098,11 @@
                  ((char= c #\<) (write-string "\\u003c" out))
                  ((char= c #\>) (write-string "\\u003e" out))
                  ((char= c #\&) (write-string "\\u0026" out))
-                 ((= n #x2028) (write-string "\\u2028" out))
-                 ((= n #x2029) (write-string "\\u2029" out))
+                 ((or (<= #x200b n #x200f)
+                      (<= #x2028 n #x202e)
+                      (<= #x2060 n #x206f)
+                      (= n #xfeff))
+                  (format out "\\u~(~4,'0X~)" n))
                  (t (write-char c out)))))))
 
 (defun diagnostic-html (error-data)
@@ -1123,16 +1152,62 @@ button:hover{background:#334155}
 button.active{background:#2563eb;border-color:#60a5fa;color:#fff}
 button:disabled{opacity:.45;cursor:not-allowed}
 .c4-stage{display:flex;flex-direction:column;gap:.85rem}
-.c4-callers{display:flex;flex-wrap:wrap;gap:.6rem}
-.c4-caller{background:#1e293b;border:1px solid #475569;border-radius:8px;padding:.45rem .75rem;font-size:.83rem}
-.c4-boundary{border:1px dashed #475569;border-radius:10px;padding:.85rem;background:#0f172a}
-.c4-boundary-title{font-size:.82rem;color:#93c5fd;margin-bottom:.55rem;font-weight:600}
-.c4-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:.7rem}
+.c4-svg-wrap{overflow-x:auto;background:#0a0f1e;border:1px solid #1e293b;border-radius:10px;padding:.55rem}
+.c4-svg{display:block;width:100%;height:auto;min-width:680px}
+.c4-svg text{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;user-select:none}
+.c4-svg .c4-svg-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.c4-svg-boundary-sys{fill:#0d1526;stroke:#475569;stroke-width:1.5;stroke-dasharray:7 4}
+.c4-svg-boundary-cont{fill:#111c33;stroke:#3b82f6;stroke-width:1.5;stroke-dasharray:6 4}
+.c4-svg-boundary-lbl{fill:#93c5fd;font-size:12px;font-weight:600}
+.c4-svg-caller rect{fill:#1e293b;stroke:#64748b;stroke-width:1.5}
+.c4-svg-sys rect{fill:#172554;stroke:#3b82f6;stroke-width:2}
+.c4-svg-sys.verdict-allow rect{fill:#052e2b;stroke:#10b981}
+.c4-svg-sys.verdict-deny rect{fill:#2a1215;stroke:#ef4444}
+.c4-svg-sys.verdict-defer rect{fill:#2d1b06;stroke:#f59e0b}
+.c4-svg-cont rect{fill:#172554;stroke:#60a5fa;stroke-width:2}
+.c4-comp-node{cursor:pointer;outline:none}
+.c4-node-rect{fill:#111827;stroke:#475569;stroke-width:2;transition:stroke .12s,fill .12s}
+.c4-comp-node.status-healthy .c4-node-rect{stroke:#10b981;fill:#0d211c}
+.c4-comp-node.status-deferred .c4-node-rect{stroke:#f59e0b;fill:#241908}
+.c4-comp-node.status-failed .c4-node-rect{stroke:#ef4444;fill:#2a1215}
+.c4-comp-node.active-owner .c4-node-rect{stroke:#38bdf8;stroke-width:3}
+.c4-comp-node.selected .c4-node-rect{stroke:#f8fafc;stroke-width:3}
+.c4-comp-node:hover .c4-node-rect,.c4-comp-node:focus .c4-node-rect{filter:brightness(1.15)}
+.c4-svg-stereo{fill:#94a3b8;font-size:10.5px;font-weight:600}
+.c4-svg-title{fill:#f8fafc;font-size:13px;font-weight:700}
+.c4-svg-sub{fill:#cbd5e1;font-size:11px}
+.c4-svg-meta{fill:#94a3b8;font-size:10.5px}
+.c4-svg-status-ok{fill:#6ee7b7;font-size:10px;font-weight:700}
+.c4-svg-status-defer{fill:#fde68a;font-size:10px;font-weight:700}
+.c4-svg-status-fail{fill:#fca5a5;font-size:10px;font-weight:700}
+.c4-edge{fill:none;stroke:#60a5fa;stroke-width:1.75}
+.c4-edge-dep{fill:none;stroke:#a78bfa;stroke-width:1.75;stroke-dasharray:6 4}
+.c4-edge-fail{stroke:#f87171;stroke-width:2.2}
+.c4-edge-highlight{stroke-width:2.5}
+.c4-edge-pill{fill:#0b1120;fill-opacity:.92;stroke:#334155;stroke-width:1}
+.c4-edge-pill-dep{stroke:#6d28d9}
+.c4-edge-pill-fail{stroke:#dc2626}
+.c4-svg-edge-lbl{fill:#cbd5e1;font-size:10.5px}
+.c4-svg-legend{display:flex;flex-wrap:wrap;gap:1rem;font-size:.78rem;color:#94a3b8;padding:.15rem .25rem}
+.c4-legend-item{display:inline-flex;align-items:center;gap:.4rem}
+.c4-legend-swatch{display:inline-block;width:22px;height:0;border-top:2px solid #60a5fa}
+.c4-legend-swatch-dep{border-top:2px dashed #a78bfa}
+.c4-legend-swatch-fail{border-top:2px solid #f87171}
+.c4-inspector{background:#0f172a;border:1px solid #334155;border-radius:9px;padding:.8rem .95rem;display:flex;flex-direction:column;gap:.45rem}
+.c4-inspector-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}
+.c4-inspector-title{font-weight:700;font-size:.94rem;color:#f8fafc}
+.c4-inspector-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.55rem .9rem;font-size:.82rem}
+.c4-inspector-label{color:#94a3b8;font-size:.75rem;text-transform:uppercase;letter-spacing:.04em;margin-bottom:.15rem}
+.c4-dep-btn{background:#2e1065;border:1px solid #7c3aed;color:#ddd6fe;border-radius:5px;padding:.16rem .48rem;font-size:.76rem}
+.c4-dep-btn:hover{background:#4c1d95}
+.c4-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:.7rem}
 .c4-card{text-align:left;background:#111827;border:2px solid #334155;border-radius:8px;padding:.75rem;display:flex;flex-direction:column;gap:.35rem}
 .c4-card.status-healthy{border-color:#059669}
 .c4-card.status-deferred{border-color:#d97706}
 .c4-card.status-failed{border-color:#ef4444;background:#2a1215}
 .c4-card.active-owner{box-shadow:0 0 0 3px #38bdf8}
+.c4-card.selected{box-shadow:0 0 0 3px #f8fafc}
+.c4-card.active-owner.selected{box-shadow:0 0 0 3px #38bdf8,0 0 0 5px #f8fafc}
 .c4-card-title{font-weight:700;font-size:.92rem;color:#f8fafc}
 .c4-card-sub{font-size:.78rem;color:#94a3b8}
 .chips{display:flex;flex-wrap:wrap;gap:.3rem}
@@ -1141,6 +1216,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .chip-inject{background:#7c2d12;border-color:#f97316;color:#fed7aa;font-weight:700}
 .chip-ok{background:#064e3b;border-color:#10b981;color:#a7f3d0}
 .chip-defer{background:#78350f;border-color:#f59e0b;color:#fde68a}
+.chip-dep{background:#2e1065;border-color:#7c3aed;color:#ddd6fe}
 .fail-list{display:flex;flex-direction:column;gap:.5rem}
 .fail-item{text-align:left;background:#1f1215;border:1px solid #7f1d1d;border-radius:8px;padding:.65rem .75rem;width:100%}
 .fail-item.selected{border-color:#f87171;background:#35161b;box-shadow:0 0 0 2px #ef4444}
@@ -1169,6 +1245,8 @@ tr.step-row.step-mismatch td{color:#fecaca}
   var dataEl = document.getElementById('axiom-review-data');
   var app = document.getElementById('axiom-app');
   if (!dataEl || !app) { return; }
+  var svgProbe = document.getElementById('c4-svg-ns');
+  var SVG_NS = (svgProbe && svgProbe.namespaceURI) ? svgProbe.namespaceURI : null;
   var data = JSON.parse(dataEl.textContent);
   var state = { c4View: 'components', failIdx: 0, stepIdx: 0, playing: false, timer: null, selectedCompId: null };
 
@@ -1178,6 +1256,53 @@ tr.step-row.step-mismatch td{color:#fecaca}
     if (cls) { el.className = cls; }
     if (text !== undefined && text !== null) { el.textContent = String(text); }
     return el;
+  }
+  function mkSvg(tag, attrs, text) {
+    var el = SVG_NS ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function(k) {
+        if (attrs[k] !== undefined && attrs[k] !== null) {
+          el.setAttribute(k, String(attrs[k]));
+        }
+      });
+    }
+    if (text !== undefined && text !== null) { el.textContent = String(text); }
+    return el;
+  }
+  function svgClip(text, maxLen) {
+    var s = (text === null || text === undefined) ? '' : String(text);
+    if (s.length > maxLen) { return s.slice(0, Math.max(0, maxLen - 3)) + '...'; }
+    return s;
+  }
+  function mkSvgDefs() {
+    var defs = mkSvg('defs');
+    var specs = [
+      ['c4-arrow', '#60a5fa'],
+      ['c4-arrow-dep', '#a78bfa'],
+      ['c4-arrow-fail', '#f87171']
+    ];
+    specs.forEach(function(sp) {
+      var m = mkSvg('marker', {
+        id: sp[0], viewBox: '0 0 10 10', refX: '9', refY: '5',
+        markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse'
+      });
+      m.appendChild(mkSvg('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: sp[1] }));
+      defs.appendChild(m);
+    });
+    return defs;
+  }
+  function mkSvgEdgeLabel(x, y, rawText, fullTitle, anchor, pillCls) {
+    var clipped = svgClip(rawText, 28);
+    var w = Math.max(46, Math.round(clipped.length * 6.3 + 14));
+    var h = 18;
+    var rx = (anchor === 'start') ? x : Math.round(x - w / 2);
+    var ry = Math.round(y - h / 2);
+    var tx = (anchor === 'start') ? (rx + 7) : x;
+    var g = mkSvg('g', { 'class': 'c4-edge-lbl-g' });
+    g.appendChild(mkSvg('title', null, fullTitle || rawText));
+    g.appendChild(mkSvg('rect', { x: rx, y: ry, width: w, height: h, rx: 4, 'class': 'c4-edge-pill' + (pillCls ? ' ' + pillCls : '') }));
+    g.appendChild(mkSvg('text', { x: tx, y: ry + 13, 'text-anchor': anchor || 'middle', 'class': 'c4-svg-edge-lbl' }, clipped));
+    return g;
   }
   function fmtVal(v) {
     if (v === null || v === undefined) { return 'none'; }
@@ -1216,11 +1341,24 @@ tr.step-row.step-mismatch td{color:#fecaca}
     }
     return f.component && f.component.id ? f.component.id : null;
   }
+  function selectComponent(compId) {
+    state.selectedCompId = compId;
+    var fails = data.failures || [];
+    for (var i = 0; i < fails.length; i++) {
+      if (fails[i].component && fails[i].component.id === compId) {
+        stopPlay();
+        state.failIdx = i;
+        state.stepIdx = 0;
+        break;
+      }
+    }
+    render();
+  }
 
   function renderHeader(root) {
     var hdr = mk('section', 'header');
     var left = mk('div');
-    left.appendChild(mk('h1', null, 'Axiom Visual Failure Review: ' + fmtVal(data['project/id'])));
+    left.appendChild(mk('h1', null, 'Axiom C4 Architecture & Failure Injection Review: ' + fmtVal(data['project/id'])));
     var meta = mk('div', 'meta');
     meta.appendChild(mk('span', 'mono', 'contract: ' + fmtVal(data['contract/digest'])));
     meta.appendChild(mk('span', 'mono', 'decision: ' + fmtVal(data['decision/id'])));
@@ -1230,6 +1368,403 @@ tr.step-row.step-mismatch td{color:#fecaca}
     var vCls = 'verdict verdict-' + (v === 'allow' || v === 'deny' || v === 'defer' ? v : 'operational');
     hdr.appendChild(mk('span', vCls, v.toUpperCase()));
     root.appendChild(hdr);
+  }
+
+  function buildC4ContextSvg(arch, comps, callers, callerComps) {
+    var calX = 24, calW = 220, calH = 68, calGap = 20, calY0 = 36;
+    var callersBottom = callers.length ? (calY0 + callers.length * calH + (callers.length - 1) * calGap) : 120;
+    var sysW = 360, sysH = 152, sysX = 460;
+    var sysY = Math.max(32, Math.round((callersBottom + 24 - sysH) / 2));
+    var rightBoxBottom = sysY + sysH;
+    var svgW = 860;
+    var svgH = Math.max(callersBottom + 24, rightBoxBottom + 24, 220);
+
+    var sysName = fmtVal(arch.system && arch.system.name);
+    var sysPurpose = fmtVal(arch.system && arch.system.purpose);
+    var v = String(data.verdict || 'unknown').toLowerCase();
+    var vCls = (v === 'allow' || v === 'deny' || v === 'defer') ? (' verdict-' + v) : '';
+
+    var svg = mkSvg('svg', {
+      'class': 'c4-svg',
+      role: 'img',
+      'aria-label': 'C4 Context diagram for ' + sysName,
+      viewBox: '0 0 ' + svgW + ' ' + svgH
+    });
+    svg.appendChild(mkSvgDefs());
+
+    callers.forEach(function(cal, idx) {
+      var cy = calY0 + idx * (calH + calGap);
+      var owned = callerComps[cal] || [];
+      var hasFail = owned.some(function(c) { return String(c.status || '').toLowerCase() === 'failed'; });
+      var rels = [];
+      owned.forEach(function(c) { if (c.relationship && rels.indexOf(c.relationship) < 0) { rels.push(c.relationship); } });
+      var relText = rels.length === 1 ? rels[0] : (rels.length > 1 ? (rels[0] + ' (+' + (rels.length - 1) + ')') : 'Uses');
+      var fullRel = cal + ' -> ' + sysName + ': ' + (rels.join('; ') || 'Uses');
+
+      var sy = cy + Math.round(calH / 2);
+      var ty = sysY + Math.round(((idx + 1) / (callers.length + 1)) * sysH);
+      var sx = calX + calW;
+      var cx1 = sx + 68;
+      var cx2 = sysX - 68;
+      var edge = mkSvg('path', {
+        d: 'M ' + sx + ' ' + sy + ' C ' + cx1 + ' ' + sy + ', ' + cx2 + ' ' + ty + ', ' + (sysX - 4) + ' ' + ty,
+        'class': 'c4-edge' + (hasFail ? ' c4-edge-fail' : ''),
+        'marker-end': hasFail ? 'url(#c4-arrow-fail)' : 'url(#c4-arrow)'
+      });
+      edge.appendChild(mkSvg('title', null, fullRel));
+      svg.appendChild(edge);
+      svg.appendChild(mkSvgEdgeLabel(Math.round((sx + sysX) / 2), Math.round((sy + ty) / 2), relText, fullRel, 'middle', hasFail ? 'c4-edge-pill-fail' : ''));
+
+      var cg = mkSvg('g', { 'class': 'c4-svg-caller' });
+      cg.appendChild(mkSvg('title', null, 'Caller: ' + cal));
+      cg.appendChild(mkSvg('rect', { x: calX, y: cy, width: calW, height: calH, rx: 8 }));
+      cg.appendChild(mkSvg('text', { x: calX + 12, y: cy + 22, 'class': 'c4-svg-stereo' }, '[Person / Caller]'));
+      cg.appendChild(mkSvg('text', { x: calX + 12, y: cy + 44, 'class': 'c4-svg-title' }, svgClip(cal, 26)));
+      svg.appendChild(cg);
+    });
+
+    var sg = mkSvg('g', { 'class': 'c4-svg-sys' + vCls });
+    sg.appendChild(mkSvg('title', null, sysName + ' — ' + sysPurpose));
+    sg.appendChild(mkSvg('rect', { x: sysX, y: sysY, width: sysW, height: sysH, rx: 10 }));
+    sg.appendChild(mkSvg('text', { x: sysX + 16, y: sysY + 26, 'class': 'c4-svg-stereo' }, '[Software System]'));
+    sg.appendChild(mkSvg('text', { x: sysX + 16, y: sysY + 52, 'class': 'c4-svg-title' }, svgClip(sysName, 40)));
+    sg.appendChild(mkSvg('text', { x: sysX + 16, y: sysY + 78, 'class': 'c4-svg-sub' }, svgClip(sysPurpose, 48)));
+    var summary = comps.length + ' component' + (comps.length === 1 ? '' : 's') + ' · ' + v.toUpperCase();
+    sg.appendChild(mkSvg('text', { x: sysX + 16, y: sysY + 114, 'class': 'c4-svg-meta c4-svg-mono' }, summary));
+    svg.appendChild(sg);
+    return svg;
+  }
+
+  function buildC4ContainerSvg(arch, comps, callers, callerComps) {
+    var calX = 24, calW = 220, calH = 68, calGap = 20, calY0 = 56;
+    var callersBottom = callers.length ? (calY0 + callers.length * calH + (callers.length - 1) * calGap) : 140;
+    var sysX = 430, sysW = 414, sysH = 224;
+    var sysY = Math.max(24, Math.round((callersBottom + 24 - sysH) / 2));
+    var rightBoxBottom = sysY + sysH;
+    var contX = sysX + 24, contY = sysY + 46, contW = sysW - 48, contH = 152;
+    var svgW = 870;
+    var svgH = Math.max(callersBottom + 24, rightBoxBottom + 24, 272);
+
+    var sysName = fmtVal(arch.system && arch.system.name);
+    var contName = fmtVal(arch.container && arch.container.name);
+    var contTech = fmtVal(arch.container && arch.container.technology);
+    var contPurpose = fmtVal(arch.container && arch.container.purpose);
+    var failedCount = comps.filter(function(c) { return String(c.status || '').toLowerCase() === 'failed'; }).length;
+
+    var svg = mkSvg('svg', {
+      'class': 'c4-svg',
+      role: 'img',
+      'aria-label': 'C4 Container diagram for ' + sysName,
+      viewBox: '0 0 ' + svgW + ' ' + svgH
+    });
+    svg.appendChild(mkSvgDefs());
+
+    svg.appendChild(mkSvg('rect', { x: sysX, y: sysY, width: sysW, height: sysH, rx: 10, 'class': 'c4-svg-boundary-sys' }));
+    var sysLbl = mkSvg('text', { x: sysX + 14, y: sysY + 24, 'class': 'c4-svg-boundary-lbl' }, '[Software System] ' + svgClip(sysName, 44));
+    sysLbl.appendChild(mkSvg('title', null, sysName));
+    svg.appendChild(sysLbl);
+
+    callers.forEach(function(cal, idx) {
+      var cy = calY0 + idx * (calH + calGap);
+      var owned = callerComps[cal] || [];
+      var hasFail = owned.some(function(c) { return String(c.status || '').toLowerCase() === 'failed'; });
+      var rels = [];
+      owned.forEach(function(c) { if (c.relationship && rels.indexOf(c.relationship) < 0) { rels.push(c.relationship); } });
+      var relText = rels.length === 1 ? rels[0] : (rels.length > 1 ? (rels[0] + ' (+' + (rels.length - 1) + ')') : 'Uses');
+      var fullRel = cal + ' -> ' + contName + ': ' + (rels.join('; ') || 'Uses');
+
+      var sy = cy + Math.round(calH / 2);
+      var ty = contY + Math.round(((idx + 1) / (callers.length + 1)) * contH);
+      var sx = calX + calW;
+      var cx1 = sx + 66;
+      var cx2 = contX - 66;
+      var edge = mkSvg('path', {
+        d: 'M ' + sx + ' ' + sy + ' C ' + cx1 + ' ' + sy + ', ' + cx2 + ' ' + ty + ', ' + (contX - 4) + ' ' + ty,
+        'class': 'c4-edge' + (hasFail ? ' c4-edge-fail' : ''),
+        'marker-end': hasFail ? 'url(#c4-arrow-fail)' : 'url(#c4-arrow)'
+      });
+      edge.appendChild(mkSvg('title', null, fullRel));
+      svg.appendChild(edge);
+      svg.appendChild(mkSvgEdgeLabel(Math.round((sx + contX) / 2) - 10, Math.round((sy + ty) / 2), relText, fullRel, 'middle', hasFail ? 'c4-edge-pill-fail' : ''));
+
+      var cg = mkSvg('g', { 'class': 'c4-svg-caller' });
+      cg.appendChild(mkSvg('title', null, 'Caller: ' + cal));
+      cg.appendChild(mkSvg('rect', { x: calX, y: cy, width: calW, height: calH, rx: 8 }));
+      cg.appendChild(mkSvg('text', { x: calX + 12, y: cy + 22, 'class': 'c4-svg-stereo' }, '[Person / Caller]'));
+      cg.appendChild(mkSvg('text', { x: calX + 12, y: cy + 44, 'class': 'c4-svg-title' }, svgClip(cal, 26)));
+      svg.appendChild(cg);
+    });
+
+    var contG = mkSvg('g', { 'class': 'c4-svg-cont' });
+    contG.appendChild(mkSvg('title', null, contName + ' [' + contTech + '] — ' + contPurpose));
+    contG.appendChild(mkSvg('rect', { x: contX, y: contY, width: contW, height: contH, rx: 9 }));
+    contG.appendChild(mkSvg('text', { x: contX + 14, y: contY + 26, 'class': 'c4-svg-stereo' }, '[Container: ' + svgClip(contTech, 32) + ']'));
+    contG.appendChild(mkSvg('text', { x: contX + 14, y: contY + 52, 'class': 'c4-svg-title' }, svgClip(contName, 40)));
+    contG.appendChild(mkSvg('text', { x: contX + 14, y: contY + 78, 'class': 'c4-svg-sub' }, svgClip(contPurpose, 48)));
+    var contMeta = comps.length + ' component' + (comps.length === 1 ? '' : 's') + ' · ' + failedCount + ' failed';
+    contG.appendChild(mkSvg('text', { x: contX + 14, y: contY + 114, 'class': 'c4-svg-meta c4-svg-mono' }, contMeta));
+    svg.appendChild(contG);
+    return svg;
+  }
+
+  function buildC4ComponentsSvg(arch, comps, callers, ownerId, inspectedId) {
+    var calX = 24, calW = 210, calH = 64, calGap = 20, calY0 = 96;
+    var callersBottom = callers.length ? (calY0 + callers.length * calH + (callers.length - 1) * calGap) : 180;
+    var twoCol = comps.length > 6;
+    var compW = twoCol ? 260 : 300;
+    var compH = 92;
+    var compGapY = 22;
+    var compGapX = 28;
+    var sysX = 344, sysY = 18;
+    var contX = 364, contY = 56;
+    var compX0 = 384, compY0 = 96;
+
+    var callerPos = {};
+    callers.forEach(function(cal, idx) {
+      callerPos[cal] = { x: calX, y: calY0 + idx * (calH + calGap), w: calW, h: calH, idx: idx };
+    });
+
+    var compPos = {};
+    comps.forEach(function(comp, idx) {
+      var x = twoCol ? (compX0 + (idx % 2) * (compW + compGapX)) : compX0;
+      var y = twoCol ? (compY0 + Math.floor(idx / 2) * (compH + compGapY)) : (compY0 + idx * (compH + compGapY));
+      compPos[comp.id] = { x: x, y: y, w: compW, h: compH, idx: idx, comp: comp };
+    });
+
+    var gridRight = twoCol ? (compX0 + 2 * compW + compGapX) : (compX0 + compW);
+    var numRows = twoCol ? Math.ceil(comps.length / 2) : Math.max(1, comps.length);
+    var gridBottom = compY0 + numRows * compH + Math.max(0, numRows - 1) * compGapY;
+
+    var depEdges = [];
+    comps.forEach(function(src) {
+      (src['depends-on'] || []).forEach(function(dep) {
+        if (compPos[dep.target]) {
+          depEdges.push({ src: src, dst: compPos[dep.target].comp, rel: dep.relationship || '', targetId: dep.target });
+        }
+      });
+    });
+
+    var laneBaseX = gridRight + 48;
+    var maxArcX = gridRight;
+    depEdges.forEach(function(de, k) {
+      var arcX = laneBaseX + (k % 12) * 26 + Math.floor(k / 12) * 14;
+      de.arcX = arcX;
+      if (arcX > maxArcX) { maxArcX = arcX; }
+    });
+
+    var contRight = depEdges.length ? (maxArcX + 210) : (gridRight + 24);
+    var contW = contRight - contX;
+    var sysW = contW + 40;
+    var svgW = Math.max(880, sysX + sysW + 24);
+    var contH = (gridBottom - contY) + 24;
+    var sysH = (contY + contH - sysY) + 20;
+    var svgH = Math.max(callersBottom + 24, sysY + sysH + 24, 260);
+
+    var sysName = fmtVal(arch.system && arch.system.name);
+    var contName = fmtVal(arch.container && arch.container.name);
+    var contTech = fmtVal(arch.container && arch.container.technology);
+
+    var svg = mkSvg('svg', {
+      'class': 'c4-svg',
+      role: 'img',
+      'aria-label': 'C4 Components diagram for ' + sysName,
+      viewBox: '0 0 ' + svgW + ' ' + svgH
+    });
+    svg.appendChild(mkSvgDefs());
+
+    svg.appendChild(mkSvg('rect', { x: sysX, y: sysY, width: sysW, height: sysH, rx: 10, 'class': 'c4-svg-boundary-sys' }));
+    var sysLbl = mkSvg('text', { x: sysX + 14, y: sysY + 24, 'class': 'c4-svg-boundary-lbl' }, '[Software System] ' + svgClip(sysName, 56));
+    sysLbl.appendChild(mkSvg('title', null, sysName));
+    svg.appendChild(sysLbl);
+
+    svg.appendChild(mkSvg('rect', { x: contX, y: contY, width: contW, height: contH, rx: 9, 'class': 'c4-svg-boundary-cont' }));
+    var contLbl = mkSvg('text', { x: contX + 14, y: contY + 24, 'class': 'c4-svg-boundary-lbl' }, '[Container: ' + svgClip(contTech, 28) + '] ' + svgClip(contName, 44));
+    contLbl.appendChild(mkSvg('title', null, contName + ' [' + contTech + ']'));
+    svg.appendChild(contLbl);
+
+    // Caller -> Component solid Bezier edges
+    comps.forEach(function(comp, idx) {
+      var cp = callerPos[comp.caller];
+      var dp = compPos[comp.id];
+      if (!cp || !dp) { return; }
+      var st = String(comp.status || 'healthy').toLowerCase();
+      var isAlert = (st === 'failed' || comp.id === inspectedId || comp.id === ownerId);
+      var sx = cp.x + cp.w;
+      var sy = cp.y + Math.round(cp.h / 2) + ((idx % 3) - 1) * 8;
+      var dx = dp.x - 4;
+      var dy = dp.y + Math.round(dp.h / 2);
+      var midX = Math.round((sx + dx) / 2);
+      var fullRel = comp.caller + ' -> ' + comp.name + ': ' + (comp.relationship || 'Uses');
+      var path = mkSvg('path', {
+        d: 'M ' + sx + ' ' + sy + ' C ' + (sx + 60) + ' ' + sy + ', ' + (dx - 60) + ' ' + dy + ', ' + dx + ' ' + dy,
+        'class': 'c4-edge' + (isAlert ? ' c4-edge-fail' : '') + (comp.id === inspectedId ? ' c4-edge-highlight' : ''),
+        'marker-end': isAlert ? 'url(#c4-arrow-fail)' : 'url(#c4-arrow)'
+      });
+      path.appendChild(mkSvg('title', null, fullRel));
+      svg.appendChild(path);
+      svg.appendChild(mkSvgEdgeLabel(midX - 8, Math.round((sy + dy) / 2), comp.relationship || '', fullRel, 'middle', isAlert ? 'c4-edge-pill-fail' : ''));
+    });
+
+    // Inter-Component :depends-on dashed right-lane Bezier edges
+    depEdges.forEach(function(de, k) {
+      var sp = compPos[de.src.id];
+      var dp = compPos[de.dst.id];
+      if (!sp || !dp) { return; }
+      var srcSt = String(de.src.status || 'healthy').toLowerCase();
+      var dstSt = String(de.dst.status || 'healthy').toLowerCase();
+      var isHi = (de.src.id === inspectedId || de.dst.id === inspectedId || de.src.id === ownerId || de.dst.id === ownerId || srcSt === 'failed' || dstSt === 'failed');
+      var yJitter = ((k % 5) - 2) * 6;
+      var sx = sp.x + sp.w;
+      var sy = sp.y + Math.round(sp.h * 0.42) + yJitter;
+      var dx = dp.x + dp.w + 4;
+      var dy = dp.y + Math.round(dp.h * 0.62) + yJitter;
+      var arcX = de.arcX;
+      var fullRel = de.src.name + ' -> ' + de.dst.name + ': ' + de.rel;
+      var path = mkSvg('path', {
+        d: 'M ' + sx + ' ' + sy + ' C ' + arcX + ' ' + sy + ', ' + arcX + ' ' + dy + ', ' + dx + ' ' + dy,
+        'class': 'c4-edge c4-edge-dep' + (isHi ? ' c4-edge-fail c4-edge-highlight' : ''),
+        'stroke-dasharray': '6 4',
+        'marker-end': isHi ? 'url(#c4-arrow-fail)' : 'url(#c4-arrow-dep)'
+      });
+      path.appendChild(mkSvg('title', null, fullRel));
+      svg.appendChild(path);
+      var mx = Math.round(0.125 * (sx + dx) + 0.75 * arcX);
+      var my = Math.round((sy + dy) / 2);
+      svg.appendChild(mkSvgEdgeLabel(mx + 6, my, de.rel, fullRel, 'start', isHi ? 'c4-edge-pill-fail' : 'c4-edge-pill-dep'));
+    });
+
+    // Caller boxes
+    callers.forEach(function(cal) {
+      var cp = callerPos[cal];
+      var cg = mkSvg('g', { 'class': 'c4-svg-caller' });
+      cg.appendChild(mkSvg('title', null, 'Caller: ' + cal));
+      cg.appendChild(mkSvg('rect', { x: cp.x, y: cp.y, width: cp.w, height: cp.h, rx: 8 }));
+      cg.appendChild(mkSvg('text', { x: cp.x + 12, y: cp.y + 22, 'class': 'c4-svg-stereo' }, '[Person / Caller]'));
+      cg.appendChild(mkSvg('text', { x: cp.x + 12, y: cp.y + 44, 'class': 'c4-svg-title' }, svgClip(cal, 24)));
+      svg.appendChild(cg);
+    });
+
+    // Clickable SVG Component nodes
+    comps.forEach(function(comp) {
+      var p = compPos[comp.id];
+      var st = String(comp.status || 'healthy').toLowerCase();
+      var isOwner = (ownerId === comp.id);
+      var isSel = (state.selectedCompId === comp.id);
+      var cls = 'c4-node c4-comp-node status-' + st + (isOwner ? ' active-owner' : '') + (isSel ? ' selected' : '');
+      var g = mkSvg('g', {
+        'class': cls,
+        role: 'button',
+        tabindex: '0',
+        'data-comp-id': comp.id,
+        'aria-label': comp.name + ' (' + comp.id + ') status ' + st
+      });
+      var tip = comp.name + ' (' + comp.id + ') [' + st.toUpperCase() + ']\nPurpose: ' + (comp.purpose || '') + '\nCaller: ' + (comp.caller || '') + ' -> ' + (comp.relationship || '') + '\nCode: ' + fmtCode(comp.code);
+      g.appendChild(mkSvg('title', null, tip));
+      g.appendChild(mkSvg('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 8, 'class': 'c4-node-rect' }));
+      g.appendChild(mkSvg('text', { x: p.x + 12, y: p.y + 20, 'class': 'c4-svg-stereo' }, '[Component]'));
+      var stCls = st === 'failed' ? 'c4-svg-status-fail' : (st === 'deferred' ? 'c4-svg-status-defer' : 'c4-svg-status-ok');
+      g.appendChild(mkSvg('text', { x: p.x + p.w - 12, y: p.y + 20, 'text-anchor': 'end', 'class': stCls + ' c4-svg-mono' }, st.toUpperCase()));
+      g.appendChild(mkSvg('text', { x: p.x + 12, y: p.y + 42, 'class': 'c4-svg-title' }, svgClip(comp.name, twoCol ? 28 : 34)));
+      g.appendChild(mkSvg('text', { x: p.x + 12, y: p.y + 59, 'class': 'c4-svg-meta c4-svg-mono' }, svgClip('(' + comp.id + ')', twoCol ? 32 : 38)));
+      var inpCount = (comp.inputs || []).length;
+      var metaStr = inpCount + ' input' + (inpCount === 1 ? '' : 's') + (comp.code ? (' · ' + fmtCode(comp.code)) : '');
+      g.appendChild(mkSvg('text', { x: p.x + 12, y: p.y + 78, 'class': 'c4-svg-meta c4-svg-mono' }, svgClip(metaStr, twoCol ? 34 : 42)));
+      g.addEventListener('click', function() { selectComponent(comp.id); });
+      g.addEventListener('keydown', function(ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectComponent(comp.id); }
+      });
+      svg.appendChild(g);
+    });
+
+    return svg;
+  }
+
+  function renderC4Inspector(stage, comps, ownerId, inspectedId) {
+    if (!inspectedId) { return; }
+    var comp = null;
+    comps.forEach(function(c) { if (c.id === inspectedId) { comp = c; } });
+    if (!comp) { return; }
+
+    var insp = mk('div', 'c4-inspector');
+    var head = mk('div', 'c4-inspector-head');
+    var left = mk('div', 'chips');
+    left.appendChild(mk('span', 'c4-inspector-title', comp.name + ' (' + comp.id + ')'));
+    var st = String(comp.status || 'healthy').toLowerCase();
+    left.appendChild(mk('span', 'chip ' + (st === 'failed' ? 'chip-fail' : (st === 'deferred' ? 'chip-defer' : 'chip-ok')), st.toUpperCase()));
+    if (state.selectedCompId === comp.id) { left.appendChild(mk('span', 'chip', 'Selected')); }
+    if (ownerId === comp.id) { left.appendChild(mk('span', 'chip chip-inject', 'Active Replay Owner')); }
+    head.appendChild(left);
+    if (state.selectedCompId) {
+      var clrBtn = mk('button', null, 'Clear Selection');
+      clrBtn.addEventListener('click', function() { state.selectedCompId = null; render(); });
+      head.appendChild(clrBtn);
+    }
+    insp.appendChild(head);
+
+    var grid = mk('div', 'c4-inspector-grid');
+    var d1 = mk('div');
+    d1.appendChild(mk('div', 'c4-inspector-label', 'Purpose'));
+    d1.appendChild(mk('div', null, comp.purpose || '—'));
+    grid.appendChild(d1);
+
+    var d2 = mk('div');
+    d2.appendChild(mk('div', 'c4-inspector-label', 'Caller & Relationship'));
+    d2.appendChild(mk('div', null, (comp.caller || '—') + ' -> ' + (comp.relationship || '—')));
+    grid.appendChild(d2);
+
+    var d3 = mk('div');
+    d3.appendChild(mk('div', 'c4-inspector-label', 'Code Pointer'));
+    d3.appendChild(mk('div', 'mono', fmtCode(comp.code)));
+    grid.appendChild(d3);
+
+    var d4 = mk('div');
+    d4.appendChild(mk('div', 'c4-inspector-label', 'Owned Inputs'));
+    var iChips = mk('div', 'chips');
+    (comp.inputs || []).forEach(function(inp) { iChips.appendChild(mk('span', 'chip mono', inp)); });
+    d4.appendChild(iChips);
+    grid.appendChild(d4);
+
+    var outDeps = comp['depends-on'] || [];
+    var d5 = mk('div');
+    d5.appendChild(mk('div', 'c4-inspector-label', 'Depends On (' + outDeps.length + ')'));
+    if (outDeps.length) {
+      var oChips = mk('div', 'chips');
+      outDeps.forEach(function(dep) {
+        var lbl = dep.target + (dep['target-name'] ? (' (' + dep['target-name'] + ')') : '') + ': ' + dep.relationship;
+        var b = mk('button', 'c4-dep-btn', lbl);
+        b.addEventListener('click', function() { selectComponent(dep.target); });
+        oChips.appendChild(b);
+      });
+      d5.appendChild(oChips);
+    } else {
+      d5.appendChild(mk('span', 'muted', 'None declared'));
+    }
+    grid.appendChild(d5);
+
+    var incoming = [];
+    comps.forEach(function(other) {
+      (other['depends-on'] || []).forEach(function(dep) {
+        if (dep.target === comp.id) { incoming.push({ src: other, rel: dep.relationship }); }
+      });
+    });
+    var d6 = mk('div');
+    d6.appendChild(mk('div', 'c4-inspector-label', 'Incoming Dependents (' + incoming.length + ')'));
+    if (incoming.length) {
+      var inChips = mk('div', 'chips');
+      incoming.forEach(function(item) {
+        var lbl = item.src.id + ' (' + item.src.name + '): ' + item.rel;
+        var b = mk('button', 'c4-dep-btn', lbl);
+        b.addEventListener('click', function() { selectComponent(item.src.id); });
+        inChips.appendChild(b);
+      });
+      d6.appendChild(inChips);
+    } else {
+      d6.appendChild(mk('span', 'muted', 'None'));
+    }
+    grid.appendChild(d6);
+
+    insp.appendChild(grid);
+    stage.appendChild(insp);
   }
 
   function renderC4(root) {
@@ -1251,67 +1786,60 @@ tr.step-row.step-mismatch td{color:#fecaca}
     var comps = data.components || [];
     var callersSeen = {};
     var callers = [];
+    var callerComps = {};
     comps.forEach(function(c) {
-      if (c.caller && !callersSeen[c.caller]) { callersSeen[c.caller] = true; callers.push(c.caller); }
+      if (c.caller) {
+        if (!callersSeen[c.caller]) {
+          callersSeen[c.caller] = true;
+          callers.push(c.caller);
+          callerComps[c.caller] = [];
+        }
+        callerComps[c.caller].push(c);
+      }
     });
-    if (callers.length) {
-      var cRow = mk('div', 'c4-callers');
-      callers.forEach(function(cal) { cRow.appendChild(mk('div', 'c4-caller', 'Caller: ' + cal)); });
-      stage.appendChild(cRow);
+
+    var ownerId = activeStepOwnerId();
+    var inspectedId = state.selectedCompId || ownerId;
+
+    var svgWrap = mk('div', 'c4-svg-wrap');
+    if (state.c4View === 'context') {
+      svgWrap.appendChild(buildC4ContextSvg(arch, comps, callers, callerComps));
+    } else if (state.c4View === 'container') {
+      svgWrap.appendChild(buildC4ContainerSvg(arch, comps, callers, callerComps));
+    } else {
+      svgWrap.appendChild(buildC4ComponentsSvg(arch, comps, callers, ownerId, inspectedId));
+    }
+    stage.appendChild(svgWrap);
+
+    var legend = mk('div', 'c4-svg-legend');
+    var l1 = mk('span', 'c4-legend-item'); l1.appendChild(mk('span', 'c4-legend-swatch')); l1.appendChild(mk('span', null, 'Caller relationship')); legend.appendChild(l1);
+    var l2 = mk('span', 'c4-legend-item'); l2.appendChild(mk('span', 'c4-legend-swatch c4-legend-swatch-dep')); l2.appendChild(mk('span', null, 'Component :depends-on')); legend.appendChild(l2);
+    var l3 = mk('span', 'c4-legend-item'); l3.appendChild(mk('span', 'c4-legend-swatch c4-legend-swatch-fail')); l3.appendChild(mk('span', null, 'Failed / active-owner / selected path')); legend.appendChild(l3);
+    stage.appendChild(legend);
+
+    renderC4Inspector(stage, comps, ownerId, inspectedId);
+
+    if (state.c4View === 'components') {
+      var cards = mk('div', 'c4-cards');
+      comps.forEach(function(comp) {
+        var st = String(comp.status || 'healthy').toLowerCase();
+        var cls = 'c4-card status-' + st + (ownerId === comp.id ? ' active-owner' : '') + (state.selectedCompId === comp.id ? ' selected' : '');
+        var card = mk('button', cls);
+        card.addEventListener('click', function() { selectComponent(comp.id); });
+        card.appendChild(mk('div', 'c4-card-title', comp.name + ' (' + comp.id + ')'));
+        card.appendChild(mk('div', 'c4-card-sub', comp.caller + ' -> ' + comp.relationship));
+        var stChip = mk('span', 'chip ' + (st === 'failed' ? 'chip-fail' : (st === 'deferred' ? 'chip-defer' : 'chip-ok')), st.toUpperCase());
+        var topChips = mk('div', 'chips');
+        topChips.appendChild(stChip);
+        (comp.inputs || []).forEach(function(inp) { topChips.appendChild(mk('span', 'chip mono', inp)); });
+        (comp['depends-on'] || []).forEach(function(dep) { topChips.appendChild(mk('span', 'chip chip-dep mono', '-> ' + dep.target)); });
+        card.appendChild(topChips);
+        if (comp.code) { card.appendChild(mk('div', 'c4-card-sub mono', fmtCode(comp.code))); }
+        cards.appendChild(card);
+      });
+      stage.appendChild(cards);
     }
 
-    var sysBox = mk('div', 'c4-boundary');
-    sysBox.appendChild(mk('div', 'c4-boundary-title', 'System: ' + fmtVal(arch.system && arch.system.name) + ' — ' + fmtVal(arch.system && arch.system.purpose)));
-
-    if (state.c4View !== 'context') {
-      var contBox = mk('div', 'c4-boundary');
-      contBox.appendChild(mk('div', 'c4-boundary-title', 'Container: ' + fmtVal(arch.container && arch.container.name) + ' [' + fmtVal(arch.container && arch.container.technology) + '] — ' + fmtVal(arch.container && arch.container.purpose)));
-
-      if (state.c4View === 'components') {
-        var cards = mk('div', 'c4-cards');
-        var ownerId = activeStepOwnerId();
-        comps.forEach(function(comp) {
-          var st = String(comp.status || 'healthy').toLowerCase();
-          var cls = 'c4-card status-' + st + (ownerId === comp.id ? ' active-owner' : '');
-          var card = mk('button', cls);
-          card.addEventListener('click', function() {
-            state.selectedCompId = comp.id;
-            var fails = data.failures || [];
-            for (var i = 0; i < fails.length; i++) {
-              if (fails[i].component && fails[i].component.id === comp.id) {
-                stopPlay();
-                state.failIdx = i;
-                state.stepIdx = 0;
-                break;
-              }
-            }
-            render();
-          });
-          card.appendChild(mk('div', 'c4-card-title', comp.name + ' (' + comp.id + ')'));
-          card.appendChild(mk('div', 'c4-card-sub', comp.caller + ' -> ' + comp.relationship));
-          var stChip = mk('span', 'chip ' + (st === 'failed' ? 'chip-fail' : (st === 'deferred' ? 'chip-defer' : 'chip-ok')), st.toUpperCase());
-          var topChips = mk('div', 'chips');
-          topChips.appendChild(stChip);
-          (comp.inputs || []).forEach(function(inp) { topChips.appendChild(mk('span', 'chip mono', inp)); });
-          card.appendChild(topChips);
-          if (comp.code) { card.appendChild(mk('div', 'c4-card-sub mono', fmtCode(comp.code))); }
-          cards.appendChild(card);
-        });
-        contBox.appendChild(cards);
-      }
-      sysBox.appendChild(contBox);
-    }
-    stage.appendChild(sysBox);
-
-    if (state.selectedCompId) {
-      var sel = null;
-      comps.forEach(function(c) { if (c.id === state.selectedCompId) { sel = c; } });
-      if (sel) {
-        var det = mk('div', 'code-loc');
-        det.textContent = 'Selected component: ' + sel.name + ' (' + sel.id + ') — ' + sel.purpose + ' | Code: ' + fmtCode(sel.code);
-        stage.appendChild(det);
-      }
-    }
     sec.appendChild(stage);
     root.appendChild(sec);
   }
@@ -1321,7 +1849,7 @@ tr.step-row.step-mismatch td{color:#fecaca}
     var sec = mk('section', 'panel');
     sec.appendChild(mk('h2', null, 'Shortest Witnessed Disagreement Replay'));
     if (!fails.length) {
-      sec.appendChild(mk('p', 'muted', 'No violated obligations in this evaluation. All declared operations and C4 components are inspectable below.'));
+      sec.appendChild(mk('p', 'muted', 'No violated obligations in this evaluation. All declared operations and C4 components are inspectable above.'));
       root.appendChild(sec);
       return;
     }
@@ -1334,6 +1862,7 @@ tr.step-row.step-mismatch td{color:#fecaca}
       var btn = mk('button', 'fail-item' + (idx === state.failIdx ? ' selected' : ''));
       btn.addEventListener('click', function() {
         stopPlay();
+        state.selectedCompId = null;
         state.failIdx = idx;
         state.stepIdx = 0;
         render();
@@ -1374,10 +1903,11 @@ tr.step-row.step-mismatch td{color:#fecaca}
       var bRow = mk('div', 'btn-row');
       var bPrev = mk('button', null, 'Prev');
       bPrev.disabled = state.stepIdx <= 0;
-      bPrev.addEventListener('click', function() { stopPlay(); state.stepIdx = Math.max(0, state.stepIdx - 1); render(); });
+      bPrev.addEventListener('click', function() { stopPlay(); state.selectedCompId = null; state.stepIdx = Math.max(0, state.stepIdx - 1); render(); });
       var bPlay = mk('button', state.playing ? 'active' : '', state.playing ? 'Pause' : 'Play');
       bPlay.addEventListener('click', function() {
         if (state.playing) { stopPlay(); render(); return; }
+        state.selectedCompId = null;
         state.playing = true;
         if (state.stepIdx >= steps.length - 1) { state.stepIdx = 0; }
         render();
@@ -1385,6 +1915,7 @@ tr.step-row.step-mismatch td{color:#fecaca}
           var curF = activeFailure();
           var curS = curF ? (curF['shortest-replay'] || []) : [];
           if (state.stepIdx < curS.length - 1) {
+            state.selectedCompId = null;
             state.stepIdx += 1;
             render();
           } else {
@@ -1395,11 +1926,11 @@ tr.step-row.step-mismatch td{color:#fecaca}
       });
       var bNext = mk('button', null, 'Next');
       bNext.disabled = state.stepIdx >= steps.length - 1;
-      bNext.addEventListener('click', function() { stopPlay(); state.stepIdx = Math.min(steps.length - 1, state.stepIdx + 1); render(); });
+      bNext.addEventListener('click', function() { stopPlay(); state.selectedCompId = null; state.stepIdx = Math.min(steps.length - 1, state.stepIdx + 1); render(); });
       var bReset = mk('button', null, 'Reset');
-      bReset.addEventListener('click', function() { stopPlay(); state.stepIdx = 0; render(); });
+      bReset.addEventListener('click', function() { stopPlay(); state.selectedCompId = null; state.stepIdx = 0; render(); });
       var bFail = mk('button', null, 'Jump to Disagreement');
-      bFail.addEventListener('click', function() { stopPlay(); state.stepIdx = steps.length - 1; render(); });
+      bFail.addEventListener('click', function() { stopPlay(); state.selectedCompId = null; state.stepIdx = steps.length - 1; render(); });
       bRow.appendChild(bPrev); bRow.appendChild(bPlay); bRow.appendChild(bNext); bRow.appendChild(bReset); bRow.appendChild(bFail);
       ctrl.appendChild(bRow);
       ctrl.appendChild(mk('span', 'mono', 'Step ' + st.step + ' of ' + steps.length));
@@ -1411,7 +1942,7 @@ tr.step-row.step-mismatch td{color:#fecaca}
       scrub.max = String(steps.length - 1);
       scrub.value = String(state.stepIdx);
       scrub.className = 'scrubber';
-      scrub.addEventListener('input', function() { stopPlay(); state.stepIdx = Number(scrub.value); render(); });
+      scrub.addEventListener('input', function() { stopPlay(); state.selectedCompId = null; state.stepIdx = Number(scrub.value); render(); });
       main.appendChild(scrub);
 
       var badges = mk('div', 'chips');
@@ -1461,7 +1992,7 @@ tr.step-row.step-mismatch td{color:#fecaca}
       var tbody = mk('tbody');
       steps.forEach(function(row, idx) {
         var tr = mk('tr', 'step-row' + (idx === state.stepIdx ? ' step-active' : '') + (row['mismatch?'] ? ' step-mismatch' : ''));
-        tr.addEventListener('click', function() { stopPlay(); state.stepIdx = idx; render(); });
+        tr.addEventListener('click', function() { stopPlay(); state.selectedCompId = null; state.stepIdx = idx; render(); });
         tr.appendChild(mk('td', 'mono', row.step));
         tr.appendChild(mk('td', 'mono', row.before));
         tr.appendChild(mk('td', 'mono', row.input));
@@ -1618,8 +2149,268 @@ tr.step-row.step-mismatch td{color:#fecaca}
   render();
 })();")
 
+(defun svg-clip (text max-len)
+  "Clip raw string TEXT to at most MAX-LEN characters before HTML escaping."
+  (let ((s (if (stringp text) text (label text))))
+    (if (> (length s) max-len)
+        (concatenate 'string (subseq s 0 (max 0 (- max-len 3))) "...")
+        s)))
+
+(defun format-code-pointer-plain (code-map)
+  "Return an unescaped plain-text code pointer string, or NIL if absent."
+  (when (axv:ax-map-p code-map)
+    (let ((file (field code-map "file"))
+          (sym (field code-map "symbol"))
+          (lines (field code-map "lines")))
+      (format nil "~A~A~A"
+              (if file (label file) "")
+              (if lines (format nil ":~A" (label lines)) "")
+              (if sym (format nil " (~A)" (label sym)) "")))))
+
+(defun write-noscript-svg-defs (out)
+  (format out "<defs>")
+  (format out "<marker id=\"c4-ns-arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#60a5fa\"/></marker>")
+  (format out "<marker id=\"c4-ns-arrow-dep\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#a78bfa\"/></marker>")
+  (format out "<marker id=\"c4-ns-arrow-fail\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#f87171\"/></marker>")
+  (format out "</defs>~%"))
+
+(defun write-noscript-edge-label (out x y raw-text full-title anchor pill-cls)
+  (let* ((clipped (svg-clip raw-text 28))
+         (w (max 46 (round (+ (* (length clipped) 6.3d0) 14))))
+         (h 18)
+         (rx (if (string= anchor "start") x (round (- x (/ w 2)))))
+         (ry (round (- y (/ h 2))))
+         (tx (if (string= anchor "start") (+ rx 7) x)))
+    (format out "<g class=\"c4-edge-lbl-g\"><title>~A</title><rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"4\" class=\"c4-edge-pill~A\"/><text x=\"~D\" y=\"~D\" text-anchor=\"~A\" class=\"c4-svg-edge-lbl\">~A</text></g>~%"
+            (html-escape (or full-title raw-text))
+            rx ry w h
+            (if (and pill-cls (plusp (length pill-cls))) (concatenate 'string " " pill-cls) "")
+            tx (+ ry 13) anchor
+            (html-escape clipped))))
+
+(defun render-noscript-c4-svg (out proj)
+  "Emit a deterministic, strictly html-escaped static HTML5 <svg> C4 diagram inside <noscript>."
+  (let ((arch (field proj "architecture")))
+    (when (axv:ax-map-p arch)
+      (let* ((sys (field arch "system"))
+             (cont (field arch "container"))
+             (sys-name (label (field sys "name")))
+             (cont-name (label (field cont "name")))
+             (cont-tech (label (field cont "technology")))
+             (cont-purpose (label (field cont "purpose")))
+             (comps (items (field proj "components")))
+             (n-comps (length comps))
+             (caller-seen (make-hash-table :test #'equal))
+             (callers nil))
+        (dolist (comp comps)
+          (let ((cstr (label (field comp "caller"))))
+            (unless (gethash cstr caller-seen)
+              (setf (gethash cstr caller-seen) t)
+              (push cstr callers))))
+        (setf callers (nreverse callers))
+        (format out "<section class=\"panel c4-noscript-panel\"><h2>C4 Architecture (Static Fallback)</h2><div class=\"c4-svg-wrap\">~%")
+        (if (<= n-comps 16)
+            (let* ((cal-x 24) (cal-w 210) (cal-h 64) (cal-gap 20) (cal-y0 96)
+                   (n-callers (length callers))
+                   (callers-bottom (if (plusp n-callers)
+                                       (+ cal-y0 (* n-callers cal-h) (* (1- n-callers) cal-gap))
+                                       180))
+                   (comp-x 384) (comp-y0 96) (comp-w 300) (comp-h 88) (comp-gap 20)
+                   (sys-x 344) (sys-y 18)
+                   (cont-x 364) (cont-y 56)
+                   (caller-pos (make-hash-table :test #'equal))
+                   (comp-pos (make-hash-table :test #'equal))
+                   (dep-edges nil)
+                   (grid-right (+ comp-x comp-w))
+                   (grid-bottom (+ comp-y0 (if (plusp n-comps)
+                                               (+ (* n-comps comp-h) (* (1- n-comps) comp-gap))
+                                               88))))
+              (loop for cal in callers for idx from 0
+                    do (setf (gethash cal caller-pos)
+                             (list cal-x (+ cal-y0 (* idx (+ cal-h cal-gap))) cal-w cal-h)))
+              (loop for comp in comps for idx from 0
+                    do (setf (gethash (label (field comp "id")) comp-pos)
+                             (list comp-x (+ comp-y0 (* idx (+ comp-h comp-gap))) comp-w comp-h comp)))
+              (dolist (src comps)
+                (dolist (dep (items (field src "depends-on")))
+                  (let* ((tid (label (field dep "target")))
+                         (dst-entry (gethash tid comp-pos)))
+                    (when dst-entry
+                      (push (list src (fifth dst-entry) (label (field dep "relationship"))) dep-edges)))))
+              (setf dep-edges (nreverse dep-edges))
+              (let* ((lane-base (+ grid-right 48))
+                     (max-arc-x grid-right)
+                     (arc-xs (loop for k from 0 below (length dep-edges)
+                                   for ax = (+ lane-base (* (mod k 12) 26) (* (floor k 12) 14))
+                                   do (when (> ax max-arc-x) (setf max-arc-x ax))
+                                   collect ax))
+                     (cont-right (if dep-edges (+ max-arc-x 210) (+ grid-right 24)))
+                     (cont-w (- cont-right cont-x))
+                     (sys-w (+ cont-w 40))
+                     (svg-w (max 880 (+ sys-x sys-w 24)))
+                     (cont-h (+ (- grid-bottom cont-y) 24))
+                     (sys-h (+ (- (+ cont-y cont-h) sys-y) 20))
+                     (svg-h (max (+ callers-bottom 24) (+ sys-y sys-h 24) 260)))
+                (format out "<svg class=\"c4-svg c4-svg-noscript c4-noscript-svg\" role=\"img\" aria-label=\"~A\" viewBox=\"0 0 ~D ~D\">~%"
+                        (html-escape (format nil "C4 Components static diagram for ~A" sys-name))
+                        svg-w svg-h)
+                (write-noscript-svg-defs out)
+                (format out "<rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"10\" class=\"c4-svg-boundary-sys\"/>~%"
+                        sys-x sys-y sys-w sys-h)
+                (format out "<text x=\"~D\" y=\"~D\" class=\"c4-svg-boundary-lbl\"><title>~A</title>[Software System] ~A</text>~%"
+                        (+ sys-x 14) (+ sys-y 24)
+                        (html-escape sys-name) (html-escape (svg-clip sys-name 56)))
+                (format out "<rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"9\" class=\"c4-svg-boundary-cont\"/>~%"
+                        cont-x cont-y cont-w cont-h)
+                (format out "<text x=\"~D\" y=\"~D\" class=\"c4-svg-boundary-lbl\"><title>~A</title>[Container: ~A] ~A</text>~%"
+                        (+ cont-x 14) (+ cont-y 24)
+                        (html-escape (format nil "~A [~A]" cont-name cont-tech))
+                        (html-escape (svg-clip cont-tech 28))
+                        (html-escape (svg-clip cont-name 44)))
+                ;; Caller -> Component solid Bezier edges
+                (loop for comp in comps for idx from 0
+                      for cal-str = (label (field comp "caller"))
+                      for cp = (gethash cal-str caller-pos)
+                      for dp = (gethash (label (field comp "id")) comp-pos)
+                      when (and cp dp)
+                        do (let* ((st-str (string-downcase (label (field comp "status"))))
+                                  (fail-p (string= st-str "failed"))
+                                  (sx (+ (first cp) (third cp)))
+                                  (sy (+ (second cp) (round (fourth cp) 2) (* (- (mod idx 3) 1) 8)))
+                                  (dx (- (first dp) 4))
+                                  (dy (+ (second dp) (round (fourth dp) 2)))
+                                  (rel (label (field comp "relationship")))
+                                  (cname (label (field comp "name")))
+                                  (full-rel (format nil "~A -> ~A: ~A" cal-str cname rel)))
+                             (format out "<path d=\"M ~D ~D C ~D ~D, ~D ~D, ~D ~D\" class=\"c4-edge~A\" marker-end=\"url(#~A)\"><title>~A</title></path>~%"
+                                     sx sy (+ sx 60) sy (- dx 60) dy dx dy
+                                     (if fail-p " c4-edge-fail" "")
+                                     (if fail-p "c4-ns-arrow-fail" "c4-ns-arrow")
+                                     (html-escape full-rel))
+                             (write-noscript-edge-label out (- (round (+ sx dx) 2) 8) (round (+ sy dy) 2)
+                                                        rel full-rel "middle"
+                                                        (if fail-p "c4-edge-pill-fail" ""))))
+                ;; Inter-component :depends-on dashed Bezier edges
+                (loop for de in dep-edges for arc-x in arc-xs for k from 0
+                      for src = (first de)
+                      for dst = (second de)
+                      for rel = (third de)
+                      for sp = (gethash (label (field src "id")) comp-pos)
+                      for dp = (gethash (label (field dst "id")) comp-pos)
+                      when (and sp dp)
+                        do (let* ((fail-p (or (axv:kw-is (field src "status") nil "failed")
+                                              (axv:kw-is (field dst "status") nil "failed")))
+                                  (yj (* (- (mod k 5) 2) 6))
+                                  (sx (+ (first sp) (third sp)))
+                                  (sy (+ (second sp) (round (* (fourth sp) 0.42d0)) yj))
+                                  (dx (+ (first dp) (third dp) 4))
+                                  (dy (+ (second dp) (round (* (fourth dp) 0.62d0)) yj))
+                                  (mx (round (+ (* 0.125d0 (+ sx dx)) (* 0.75d0 arc-x))))
+                                  (my (round (+ sy dy) 2))
+                                  (full-rel (format nil "~A -> ~A: ~A"
+                                                    (label (field src "name"))
+                                                    (label (field dst "name"))
+                                                    rel)))
+                             (format out "<path d=\"M ~D ~D C ~D ~D, ~D ~D, ~D ~D\" class=\"c4-edge c4-edge-dep~A\" stroke-dasharray=\"6 4\" marker-end=\"url(#~A)\"><title>~A</title></path>~%"
+                                     sx sy arc-x sy arc-x dy dx dy
+                                     (if fail-p " c4-edge-fail" "")
+                                     (if fail-p "c4-ns-arrow-fail" "c4-ns-arrow-dep")
+                                     (html-escape full-rel))
+                             (write-noscript-edge-label out (+ mx 6) my rel full-rel "start"
+                                                        (if fail-p "c4-edge-pill-fail" "c4-edge-pill-dep"))))
+                ;; Caller boxes
+                (dolist (cal callers)
+                  (let ((cp (gethash cal caller-pos)))
+                    (format out "<g class=\"c4-svg-caller\"><title>~A</title><rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"8\"/><text x=\"~D\" y=\"~D\" class=\"c4-svg-stereo\">[Person / Caller]</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-title\">~A</text></g>~%"
+                            (html-escape (format nil "Caller: ~A" cal))
+                            (first cp) (second cp) (third cp) (fourth cp)
+                            (+ (first cp) 12) (+ (second cp) 22)
+                            (+ (first cp) 12) (+ (second cp) 44)
+                            (html-escape (svg-clip cal 24)))))
+                ;; Component boxes
+                (dolist (comp comps)
+                  (let* ((cid (label (field comp "id")))
+                         (cname (label (field comp "name")))
+                         (cpurp (label (field comp "purpose")))
+                         (ccal (label (field comp "caller")))
+                         (crel (label (field comp "relationship")))
+                         (st-raw (string-downcase (label (field comp "status"))))
+                         (st-cls (cond ((string= st-raw "failed") "failed")
+                                       ((string= st-raw "deferred") "deferred")
+                                       (t "healthy")))
+                         (st-txt-cls (cond ((string= st-cls "failed") "c4-svg-status-fail")
+                                           ((string= st-cls "deferred") "c4-svg-status-defer")
+                                           (t "c4-svg-status-ok")))
+                         (p (gethash cid comp-pos))
+                         (x (first p)) (y (second p)) (w (third p)) (h (fourth p))
+                         (inps (items (field comp "inputs")))
+                         (code-plain (format-code-pointer-plain (field comp "code")))
+                         (meta-str (format nil "~D input~:P~A"
+                                           (length inps)
+                                           (if code-plain (format nil " · ~A" code-plain) "")))
+                         (tip (format nil "~A (~A) [~A] — ~A | Caller: ~A -> ~A~A"
+                                      cname cid (string-upcase st-cls) cpurp ccal crel
+                                      (if code-plain (format nil " | Code: ~A" code-plain) ""))))
+                    (format out "<g class=\"c4-node c4-comp-node status-~A\"><title>~A</title><rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"8\" class=\"c4-node-rect\"/><text x=\"~D\" y=\"~D\" class=\"c4-svg-stereo\">[Component]</text><text x=\"~D\" y=\"~D\" text-anchor=\"end\" class=\"~A c4-svg-mono\">~A</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-title\">~A</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-meta c4-svg-mono\">~A</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-meta c4-svg-mono\">~A</text></g>~%"
+                            st-cls (html-escape tip) x y w h
+                            (+ x 12) (+ y 20)
+                            (- (+ x w) 12) (+ y 20) st-txt-cls (string-upcase st-cls)
+                            (+ x 12) (+ y 40) (html-escape (svg-clip cname 34))
+                            (+ x 12) (+ y 56) (html-escape (svg-clip (format nil "(~A)" cid) 38))
+                            (+ x 12) (+ y 74) (html-escape (svg-clip meta-str 42)))))
+                (format out "</svg></div></section>~%")))
+            ;; > 16 components: compact System + Container summary SVG
+            (let* ((shown-callers (subseq callers 0 (min (length callers) 8)))
+                   (extra-callers (- (length callers) (length shown-callers)))
+                   (cal-x 24) (cal-w 210) (cal-h 56) (cal-gap 14) (cal-y0 40)
+                   (n-rows (+ (length shown-callers) (if (plusp extra-callers) 1 0)))
+                   (callers-bottom (if (plusp n-rows)
+                                       (+ cal-y0 (* n-rows cal-h) (* (1- n-rows) cal-gap))
+                                       140))
+                   (sys-x 400) (sys-w 436) (sys-h 210)
+                   (sys-y (max 24 (round (- (+ callers-bottom 24) sys-h) 2)))
+                   (cont-x (+ sys-x 24)) (cont-y (+ sys-y 46)) (cont-w (- sys-w 48)) (cont-h 140)
+                   (svg-w 860)
+                   (svg-h (max (+ callers-bottom 24) (+ sys-y sys-h 24) 260))
+                   (failed-count (count-if (lambda (c) (axv:kw-is (field c "status") nil "failed")) comps)))
+              (format out "<svg class=\"c4-svg c4-svg-noscript c4-noscript-svg\" role=\"img\" aria-label=\"~A\" viewBox=\"0 0 ~D ~D\">~%"
+                      (html-escape (format nil "C4 System and Container summary diagram for ~A" sys-name))
+                      svg-w svg-h)
+              (write-noscript-svg-defs out)
+              (format out "<rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"10\" class=\"c4-svg-boundary-sys\"/>~%"
+                      sys-x sys-y sys-w sys-h)
+              (format out "<text x=\"~D\" y=\"~D\" class=\"c4-svg-boundary-lbl\"><title>~A</title>[Software System] ~A</text>~%"
+                      (+ sys-x 14) (+ sys-y 24) (html-escape sys-name) (html-escape (svg-clip sys-name 44)))
+              (loop for cal in shown-callers for idx from 0
+                    for cy = (+ cal-y0 (* idx (+ cal-h cal-gap)))
+                    for sy = (+ cy (round cal-h 2))
+                    for ty = (+ cont-y (round (* (+ idx 1) cont-h) (+ (length shown-callers) 1)))
+                    for sx = (+ cal-x cal-w)
+                    do (format out "<path d=\"M ~D ~D C ~D ~D, ~D ~D, ~D ~D\" class=\"c4-edge\" marker-end=\"url(#c4-ns-arrow)\"><title>~A</title></path>~%"
+                               sx sy (+ sx 60) sy (- cont-x 60) ty (- cont-x 4) ty
+                               (html-escape (format nil "~A -> ~A" cal cont-name)))
+                       (format out "<g class=\"c4-svg-caller\"><title>~A</title><rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"8\"/><text x=\"~D\" y=\"~D\" class=\"c4-svg-stereo\">[Person / Caller]</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-title\">~A</text></g>~%"
+                               (html-escape (format nil "Caller: ~A" cal))
+                               cal-x cy cal-w cal-h
+                               (+ cal-x 12) (+ cy 20)
+                               (+ cal-x 12) (+ cy 40)
+                               (html-escape (svg-clip cal 24))))
+              (when (plusp extra-callers)
+                (let ((cy (+ cal-y0 (* (length shown-callers) (+ cal-h cal-gap)))))
+                  (format out "<g class=\"c4-svg-caller\"><rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"8\"/><text x=\"~D\" y=\"~D\" class=\"c4-svg-meta\">+~D more caller~:P</text></g>~%"
+                          cal-x cy cal-w cal-h (+ cal-x 12) (+ cy 33) extra-callers)))
+              (format out "<g class=\"c4-svg-cont\"><title>~A</title><rect x=\"~D\" y=\"~D\" width=\"~D\" height=\"~D\" rx=\"9\"/><text x=\"~D\" y=\"~D\" class=\"c4-svg-stereo\">[Container: ~A]</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-title\">~A</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-sub\">~A</text><text x=\"~D\" y=\"~D\" class=\"c4-svg-meta c4-svg-mono\">~D components · ~D failed</text></g>~%"
+                      (html-escape (format nil "~A [~A] — ~A" cont-name cont-tech cont-purpose))
+                      cont-x cont-y cont-w cont-h
+                      (+ cont-x 14) (+ cont-y 24) (html-escape (svg-clip cont-tech 32))
+                      (+ cont-x 14) (+ cont-y 48) (html-escape (svg-clip cont-name 40))
+                      (+ cont-x 14) (+ cont-y 74) (html-escape (svg-clip cont-purpose 48))
+                      (+ cont-x 14) (+ cont-y 110) n-comps failed-count)
+              (format out "</svg></div><p class=\"muted\">Static fallback shows System/Container summary above 16 components (~D components total). Enable JavaScript for the interactive Components diagram.</p></section>~%"
+                      n-comps)))))))
+
 (defun visual-review-html (harness decision)
-  "Render a strictly pure, self-contained, offline interactive HTML visual failure review."
+  "Render a strictly pure, self-contained, offline interactive HTML C4 architecture & failure-injection review."
   (let* ((proj (axarch:project-failure-review harness decision))
          (pid-esc (html-escape (label (field proj "project/id"))))
          (verdict-esc (html-escape (string-upcase (label (field proj "verdict")))))
@@ -1631,15 +2422,20 @@ tr.step-row.step-mismatch td{color:#fecaca}
       (format out "<meta charset=\"utf-8\">~%")
       (format out "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">~%")
       (format out "<meta http-equiv=\"Content-Security-Policy\" content=\"~A\">~%" +offline-html-csp+)
-      (format out "<title>Axiom Visual Failure Review — ~A (~A)</title>~%" pid-esc verdict-esc)
+      (format out "<title>Axiom C4 Architecture &amp; Failure Injection Review — ~A (~A)</title>~%" pid-esc verdict-esc)
       (format out "<style>~A</style>~%" +visual-review-css+)
       (format out "</head>~%<body>~%<div class=\"wrap\">~%")
       (format out "<div class=\"advisory\" role=\"note\">~A</div>~%" (html-escape +advisory-banner-text+))
+      (format out "<svg id=\"c4-svg-ns\" width=\"0\" height=\"0\" aria-hidden=\"true\" style=\"position:absolute;width:0;height:0;overflow:hidden\"></svg>~%")
       (format out "<div id=\"axiom-app\">~%")
-      (format out "<section class=\"header\"><div><h1>Axiom Visual Failure Review: ~A</h1>" pid-esc)
+      (format out "<section class=\"header\"><div><h1>Axiom C4 Architecture &amp; Failure Injection Review: ~A</h1>" pid-esc)
       (format out "<div class=\"meta\"><span class=\"mono\">contract: ~A</span><span class=\"mono\">decision: ~A</span></div></div>" cdig-esc did-esc)
       (format out "<span class=\"verdict\">~A</span></section>~%" verdict-esc)
-      (format out "<noscript><p class=\"muted\">Enable JavaScript to use the interactive C4 component graph and step-by-step replay player.</p></noscript>~%")
+      (format out "<noscript>~%")
+      (when (axv:ax-map-p (field proj "architecture"))
+        (render-noscript-c4-svg out proj))
+      (format out "<p class=\"muted\">Enable JavaScript to use the interactive C4 component graph and step-by-step replay player.</p>~%")
+      (format out "</noscript>~%")
       (format out "</div>~%")
       (format out "<script type=\"application/json\" id=\"axiom-review-data\">~A</script>~%" json-payload)
       (format out "<script>~A</script>~%" +visual-review-js+)

@@ -16,6 +16,7 @@ AXIOM = ROOT / "scripts/axiom"
 EMIT = ROOT / "scripts/axiom-dsl-emit"
 CONTRACTS = ROOT / "examples/visual-failure-review/contracts"
 FAILOVER_LISP = CONTRACTS / "failover_service.lisp"
+FAILOVER_EDN = CONTRACTS / "failover_service.edn"
 PROBE_PY = CONTRACTS / "probe.py"
 HISTORY_EX = ROOT / "examples/history-checks"
 DEF_COMP_QUEUE = ROOT / "examples/define-completeness/contracts/queue_gate.lisp"
@@ -280,7 +281,7 @@ class TestRunnableFailoverServiceExample(unittest.TestCase):
                     "review", edn_path, fmt="markdown", blobs=good_blobs, extra=z3_flags
                 )
                 self.assertEqual(rm_rc, 0, rm_err)
-                self.assertIn("# Visual failure review for", rm_out)
+                self.assertIn("# C4 architecture & failure-injection review for", rm_out)
                 self.assertIn("No violated obligations.", rm_out)
 
                 # agent-gate approve
@@ -1224,6 +1225,223 @@ class TestCommonLispDslFailClosedGuards(unittest.TestCase):
             for name, expr in bad_snippets:
                 proc, _ = emit_lisp_str(tmp, name, self.BASE_DEFS + "\n" + expr + "\n")
                 self.assertEqual(proc.returncode, 4, (name, proc.returncode, proc.stdout[:300], proc.stderr[:300]))
+
+
+class TestSpec0022C4SvgAndDependencies(unittest.TestCase):
+    """Spec 0022 E2E suite: :depends-on validation/projection, failover_service.edn parity,
+    dashed Mermaid edges, interactive offline vector SVG + <noscript> static SVG, XSS/bidi escaping, and lang-spec."""
+
+    def test_01_failover_service_edn_parity_depends_on_markdown_and_svg_html(self):
+        self.assertTrue(FAILOVER_EDN.exists(), f"Missing checked-in {FAILOVER_EDN}")
+        with TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            reemitted = tmp_dir / "failover_service.edn"
+            ep = run_cmd([EMIT, "--input", FAILOVER_LISP, "--format", "edn", "--output", reemitted])
+            self.assertEqual(ep.returncode, 0, ep.stderr)
+            self.assertEqual(ep.stdout, "")
+            self.assertEqual(
+                reemitted.read_bytes(),
+                FAILOVER_EDN.read_bytes(),
+                "Checked-in failover_service.edn is out of sync with failover_service.lisp",
+            )
+
+            # inspect-markdown surfaces ### Component Dependencies
+            im = run_cmd([EMIT, "--input", FAILOVER_LISP, "--format", "markdown"])
+            self.assertEqual(im.returncode, 0, im.stderr)
+            self.assertIn("### Component Dependencies", im.stdout)
+            self.assertIn("`write-ingress`", im.stdout)
+            self.assertIn("`health-monitor`", im.stdout)
+            self.assertIn("Checks primary serving authority", im.stdout)
+
+            # validate exits 0 on checked-in failover_service.edn
+            v_rc, v_doc, v_out, v_err = run_axiom("validate", FAILOVER_EDN)
+            self.assertEqual(v_rc, 0, (v_out, v_err))
+            self.assertTrue(v_doc["valid?"])
+
+            # review --format json projects :depends-on with :target-name on write-ingress & recovery-controller,
+            # and omits depends-on on health-monitor
+            rj_rc, rj_doc, rj_out, rj_err = run_axiom("review", FAILOVER_EDN, fmt="json")
+            self.assertEqual(rj_rc, 0, (rj_out[:400], rj_err))
+            comps_by_id = {c["id"]: c for c in rj_doc["components"]}
+            self.assertEqual(
+                comps_by_id["write-ingress"]["depends-on"],
+                [
+                    {
+                        "target": "health-monitor",
+                        "target-name": "Health & Fence Monitor",
+                        "relationship": "Checks primary serving authority",
+                    }
+                ],
+            )
+            self.assertNotIn("depends-on", comps_by_id["health-monitor"])
+            self.assertEqual(
+                comps_by_id["recovery-controller"]["depends-on"],
+                [
+                    {
+                        "target": "health-monitor",
+                        "target-name": "Health & Fence Monitor",
+                        "relationship": "Verifies old primary is fenced before promotion",
+                    },
+                    {
+                        "target": "write-ingress",
+                        "target-name": "Write Ingress",
+                        "relationship": "Reopens durable write ingress after promotion",
+                    },
+                ],
+            )
+
+            # review --format markdown emits retitled heading, Component dependencies table, and dashed Mermaid edges
+            rm_rc, _, rm_out, rm_err = run_axiom("review", FAILOVER_EDN, fmt="markdown")
+            self.assertEqual(rm_rc, 0, rm_err)
+            self.assertIn("# C4 architecture & failure-injection review for `synth-failover-service`", rm_out)
+            self.assertIn("### Component dependencies", rm_out)
+            self.assertRegex(rm_out, r'C0 -.->\|"[^"]+"\| C1')
+            self.assertRegex(rm_out, r'C2 -.->\|"[^"]+"\| C1')
+            self.assertRegex(rm_out, r'C2 -.->\|"[^"]+"\| C0')
+            self.assertIn("Checks primary serving authority", rm_out)
+            self.assertIn("Verifies old primary is fenced before promotion", rm_out)
+            self.assertIn("Reopens durable write ingress after promotion", rm_out)
+
+            # review --format html emits vector <svg>, zero-http:// probe, interactive JS markers/views,
+            # deterministic <noscript> static SVG with c4-ns-arrow* & dashed c4-edge-dep
+            rh_rc, _, rh_out, rh_err = run_axiom("review", FAILOVER_EDN, fmt="html")
+            self.assertEqual(rh_rc, 0, rh_err)
+            assert_offline_html_invariants(self, rh_out)
+            self.assertIn("<title>Axiom C4 Architecture &amp; Failure Injection Review — synth-failover-service", rh_out)
+            self.assertIn("<h1>Axiom C4 Architecture &amp; Failure Injection Review: synth-failover-service</h1>", rh_out)
+            self.assertIn('<svg id="c4-svg-ns"', rh_out)
+            self.assertIn("document.createElementNS(SVG_NS", rh_out)
+            for token in (
+                "c4-arrow",
+                "c4-arrow-dep",
+                "c4-arrow-fail",
+                "buildC4ContextSvg",
+                "buildC4ContainerSvg",
+                "buildC4ComponentsSvg",
+                "c4-inspector",
+                "c4-svg-noscript",
+                "c4-ns-arrow",
+                "c4-ns-arrow-dep",
+                "c4-ns-arrow-fail",
+                "c4-edge-dep",
+            ):
+                self.assertIn(token, rh_out, f"Missing expected SVG token {token!r}")
+
+    def test_02_invalid_depends_on_rejected_fail_closed_exit_4(self):
+        base_prefix = (
+            '{:schema/version 2 :project/id "s22-bad-deps" '
+            ':specs [{:id "s1" :revision "r1" :state :accepted :approval nil}] '
+            ':tasks [{:id "t1" :spec "s1" :depends-on #{} :scope #{"src/"} :obligations #{"sys"}}] '
+            ':architecture {:system {:name "S" :purpose "P"} '
+            ':container {:name "C" :technology "CL" :purpose "P"} :model "sys" :components ['
+            '{:id "c1" :name "C1" :purpose "P" :caller "U" :relationship "R" :inputs ["a"] '
+            ':depends-on '
+        )
+        base_suffix = (
+            '} {:id "c2" :name "C2" :purpose "P" :caller "U" :relationship "R" :inputs ["b"]}]} '
+            ':obligations [{:id "sys" :kind :finite-system :binding :bound :observation-kind :sys/model '
+            ':system {:states ["s0"] :inputs ["a" "b"] :outputs ["ok"] :initial "s0" '
+            ':transitions [["s0" "a" "ok" "s0"] ["s0" "b" "ok" "s0"]] '
+            ':requirements [{:id "r1" :kind :possible :trace [["a" "ok"]] :end "s0"}]}}] '
+            ':rules [] :invariants [] :gates [] :events [] :required-observations #{}}\n'
+        )
+        cases = [
+            ("unknown-target", '[{:target "ghost" :relationship "Calls"}]', "unknown-dependency-target"),
+            ("self-dep", '[{:target "c1" :relationship "Loops"}]', "self-dependency-forbidden"),
+            ("dup-target", '[{:target "c2" :relationship "A"} {:target "c2" :relationship "B"}]', "duplicate-dependency-target"),
+            ("blank-rel", '[{:target "c2" :relationship "   "}]', "invalid-dependency-relationship"),
+            ("non-vec", '{:target "c2" :relationship "A"}', "invalid-component-dependencies"),
+            ("malformed-shape", '[{:target "c2" :relationship "A" :extra "nope"}]', None),
+        ]
+        with TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            for name, dep_edn, expected_reason in cases:
+                p = tmp_dir / f"{name}.edn"
+                p.write_text(base_prefix + dep_edn + base_suffix, encoding="utf-8")
+                for cmd in ("validate", "evaluate"):
+                    rc, doc, out, err = run_axiom(cmd, p)
+                    self.assertEqual(rc, 4, (name, cmd, out, err))
+                    self.assertEqual(doc["error"], "invalid")
+                    if expected_reason is not None:
+                        self.assertEqual(doc["details"]["reason"], expected_reason, (name, cmd, doc))
+
+            # DSL c4-dep and defcomponent :depends-on nil guards -> exit 4
+            for name, expr in (
+                ("c4_dep_nil_target", '(c4-dep nil "R")'),
+                ("c4_dep_nil_rel", '(c4-dep "c2" nil)'),
+                ("comp_deps_nil", '(defcomponent "c1" :name "A" :purpose "P" :caller "U" :relationship "R" :inputs #("go") :depends-on nil)'),
+            ):
+                proc, _ = emit_lisp_str(tmp_dir, name, expr + "\n")
+                self.assertEqual(proc.returncode, 4, (name, proc.returncode, proc.stdout[:300], proc.stderr[:300]))
+
+    def test_03_xss_and_bidi_escaped_across_c4_svg_noscript_and_depends_on(self):
+        bidi = "\u200b\u2028\u2029\u202e\ufeff"
+        payload = f'</script><svg onload=alert(1)>&"\' {bidi}'
+        edn_payload = (
+            payload.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\u200b", "\\u200b")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+            .replace("\u202e", "\\u202e")
+            .replace("\ufeff", "\\ufeff")
+        )
+        # Emit raw UTF-8 bidi codepoints directly in EDN strings too (valid EDN UTF-8)
+        raw_edn_payload = payload.replace("\\", "\\\\").replace('"', '\\"')
+        harness_edn = (
+            '{:schema/version 2 :project/id "s22-xss-svg" '
+            ':specs [{:id "s1" :revision "r1" :state :accepted :approval nil}] '
+            ':tasks [{:id "t1" :spec "s1" :depends-on #{} :scope #{"src/"} :obligations #{"sys"}}] '
+            ':architecture {'
+            f':system {{:name "Sys {raw_edn_payload}" :purpose "SP {raw_edn_payload}"}} '
+            f':container {{:name "Cont {raw_edn_payload}" :technology "Py" :purpose "CP {raw_edn_payload}"}} '
+            ':model "sys" '
+            ':components ['
+            f'{{:id "c0" :name "Comp0 {raw_edn_payload}" :purpose "P0 {raw_edn_payload}" '
+            f':caller "Caller0 {raw_edn_payload}" :relationship "Rel0 {raw_edn_payload}" '
+            ':inputs ["a"] '
+            f':depends-on [{{:target "c1" :relationship "DepRel {raw_edn_payload}"}}]}} '
+            '{:id "c1" :name "Target One" :purpose "P1" :caller "Client" :relationship "Uses" :inputs ["b"]}'
+            ']} '
+            ':obligations [{:id "sys" :kind :finite-system :binding :bound :observation-kind :sys/model '
+            ':system {:states ["s0"] :inputs ["a" "b"] :outputs ["ok"] :initial "s0" '
+            ':transitions [["s0" "a" "ok" "s0"] ["s0" "b" "ok" "s0"]] '
+            ':requirements [{:id "r1" :kind :possible :trace [["a" "ok"]] :end "s0"}]}}] '
+            ':rules [] :invariants [] :gates [] :events [] :required-observations #{}}\n'
+        )
+        self.assertTrue(edn_payload)
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "s22_xss.edn"
+            p.write_text(harness_edn, encoding="utf-8")
+            rh_rc, _, rh_out, rh_err = run_axiom("review", p, fmt="html")
+            self.assertEqual(rh_rc, 0, rh_err)
+            assert_offline_html_invariants(self, rh_out)
+            self.assertNotIn("<svg onload=", rh_out.lower())
+            self.assertNotIn("</script><svg", rh_out.lower())
+            for ch in bidi:
+                self.assertNotIn(ch, rh_out, f"Raw invisible/bidi char U+{ord(ch):04X} leaked in HTML")
+            self.assertNotIn("&amp;lt;", rh_out)
+            self.assertIn("c4-svg-noscript", rh_out)
+            raw_json, parsed = extract_embedded_review_json(rh_out)
+            self.assertIn("\\u202e", raw_json)
+            self.assertEqual(parsed["components"][0]["depends-on"][0]["relationship"], f"DepRel {payload}")
+
+            rm_rc, _, rm_out, rm_err = run_axiom("review", p, fmt="markdown")
+            self.assertEqual(rm_rc, 0, rm_err)
+            self.assertIn("### Component dependencies", rm_out)
+            self.assertNotIn("</script>", rm_out)
+            self.assertNotIn("<svg onload=", rm_out)
+
+    def test_04_lang_spec_exposes_spec0022_metadata(self):
+        rc, doc, out, err = run_axiom("lang-spec")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(doc["limits"]["max-component-dependencies"], 64)
+        cli_cmds = {c["name"]: c for c in doc["cli-commands"]}
+        self.assertIn("C4 architecture & failure-injection review", cli_cmds["review"]["doc"])
+        self.assertIn("SVG", cli_cmds["review"]["doc"])
+        schemas = {s["context"]: s for s in doc["schemas"]}
+        self.assertIn("architecture component dependency", schemas)
+        self.assertIn("depends-on", schemas["architecture component"]["optional"])
 
 
 if __name__ == "__main__":
