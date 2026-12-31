@@ -39,12 +39,12 @@ Use a shared pure helper `(referenced-finite-system-ids harness)` (collecting `(
   (defn validate-blob-inputs [caller inputs]
     (if (and (map? inputs)
              (every? string? (keys inputs))
-             (every? (fn [v] (or (nil? v) (and (map? v) (string? (:text v)))))
+             (every? (fn [v] (and (map? v) (string? (:text v))))
                      (vals inputs)))
         inputs
         (error (str caller " expects *inputs* map of string blob names to {:text ...} maps"))))
   ```
-  This rejects `nil` (catching `(bound-system-gate id sys (get *inputs* "model"))` or `(history-gate id sys camp (get *inputs* "model"))` even at `axiom validate` time when no `--blob` flags are passed), single-blob maps `{:text "..." :sha256 "..."}`, non-maps (`"bogus"`, `[1 2]`, `false`, `42`), and string-keyed maps with non-blob values fail-closed with `:invalid` (exit `4`).
+  This rejects `nil` (catching `(bound-system-gate id sys (get *inputs* "model"))` or `(history-gate id sys camp (get *inputs* "model"))` even at `axiom validate` time when no `--blob` flags are passed), single-blob maps `{:text "..." :sha256 "..."}`, non-maps (`"bogus"`, `[1 2]`, `false`, `42`), nil blob values (`{"model" nil}`, `{"subject" nil}`), and string-keyed maps with non-blob values fail-closed with `:invalid` (exit `4`).
 - In `src/axl.lisp`, guard `keys` and `vals` with exact arity 1 (`(= (length a) 1)`) and `(or (axv:ax-nil-p x) (axv:ax-map-p x))`, preserving `(keys nil) -> []` / `(vals nil) -> []` compatibility while signaling `:invalid` (exit `4`) instead of `TYPE-ERROR` (exit `5`) on wrong arity or non-map arguments.
 - `system-gate`: `(system-gate project-id system model-blob)` remains unchanged for legacy Spec 0015 replay (`[initial, transitions]`, `:specs [(defspec "system" "r1" :accepted)]`, effective `:binding :legacy`).
 - `bound-system-gate`: `(bound-system-gate project-id system inputs)` provides a direct standalone migration path from `system-gate` without requiring a history campaign:
@@ -130,7 +130,7 @@ Spec 0018 and its `.axl` models were initially authored by **Gemini Neon Extra H
 - **Independent distinct-model review (Gemini Carbon High — Findings 1–8)**:
   - **Finding 1 & 2**: Added fail-closed current-receipt consistency rules (`:current-receipt-inconsistency`), valid-build multi-obligation (`:model`/`:runs`/`:concrete`) + distinct `decision/id` anchoring, catch-all unknown-tag leak rules for `:migration-eval` and `:envelope-eval`, and conflict rules across all case types in `.axl`.
   - **Finding 3**: Specified exact arity-1 and `(or (axv:ax-nil-p x) (axv:ax-map-p x))` guard on `keys`/`vals` in `src/axl.lisp` to preserve `(keys nil) -> []` / `(vals nil) -> []` while rejecting 0-arg, multi-arg, and non-map calls as `:invalid` (exit `4`).
-  - **Finding 4**: Added shared `validate-blob-inputs` helper in `stdlib/prelude.axl` used by both `bound-system-gate` and `reviewed-system` (`history-gate`, `refinement-gate`), also verifying non-nil blob values are `{:text string}` maps.
+  - **Finding 4 (tightened in PR #63 review)**: Added shared `validate-blob-inputs` helper in `stdlib/prelude.axl` used by both `bound-system-gate` and `reviewed-system` (`history-gate`, `refinement-gate`), verifying every supplied blob value is a `{:text string}` map (rejecting `{"model" nil}` / `{"subject" nil}` fail-closed with exit `4`).
   - **Finding 5**: Hoisted non-nil `:candidate` map check to top-level `validate-harness!` and ran `:source-digest`/`:contract-digest` validation once whenever any bound/review/history/refinement obligation is present.
   - **Finding 6**: Modeled `:contract-review` with its true `(reviewer, contract-digest)` schema (`:review-case`/`:review-eval`), flagged self-equal `swap-case`/`stale-contract-case` facts, and added the 5 remaining `acceptance.md` cases (row-order invariance, reordered obligations, oversized stale rows, non-string `:model`, null candidate digests) to `.axl`.
   - **Finding 7 & 8**: Documented v2 `:evidence-recorded` optional `:contract-digest` kernel semantics accurately, clarified `show-system` stale-receipt wording in `src/review.lisp`, and noted both lines 83 and 92–93 of `examples/history-checks/README.md` for `T4`.

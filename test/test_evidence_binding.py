@@ -344,6 +344,8 @@ class EvidenceBinding(unittest.TestCase):
             "[1 2]",
             "false",
             "42",
+            '{"model" nil}',
+            '{"subject" nil}',
             '{"model" ["valid" []]}',
         )
         for bad in bad_inputs:

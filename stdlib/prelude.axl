@@ -242,7 +242,7 @@
 (defn validate-blob-inputs [caller inputs]
   (if (and (map? inputs)
            (every? string? (keys inputs))
-           (every? (fn [v] (or (nil? v) (and (map? v) (string? (:text v)))))
+           (every? (fn [v] (and (map? v) (string? (:text v))))
                    (vals inputs)))
       inputs
       (error (str caller " expects *inputs* map of string blob names to {:text ...} maps"))))

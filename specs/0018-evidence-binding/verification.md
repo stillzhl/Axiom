@@ -35,6 +35,7 @@ Toolchain: SBCL `2.2.9.debian`, Python `3.12`, Z3 `4.8.12` (Lean 4.8.0 not insta
 
 - **Initial `T1` authoring & self-audit (Gemini Neon Extra High):** Authored Spec 0018 and the three `.axl` models and completed Rounds 1–2 self-audits (C1–C3, H1–H6, M1–M5, L1–L3, R2-H1–H2, R2-M1–M4, R2-L1–L2).
 - **Independent distinct-model review & implementation (Gemini Carbon High):** Under the owner-updated Independent Frontier Model Review Gate (distinct frontier model from the author, replacing the Claude Opus 5.5 requirement), independently reviewed `T1` against the live codebase and binary, surfaced Findings 1–8, closed all 8 findings in `T1`, and implemented and verified `T2`–`T4`. **No Claude review was performed.**
+- **PR #63 review fix:** Tightened `validate-blob-inputs` in `stdlib/prelude.axl` to reject `nil` blob values (`{"model" nil}`, `{"subject" nil}`) fail-closed with exit `4` (`:invalid`), added regression coverage in `test/test_evidence_binding.py`, and re-ran full `./scripts/check`.
 - **Human review:** Pending.
 
 ## Scope and limits
