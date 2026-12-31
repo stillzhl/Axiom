@@ -103,8 +103,9 @@
   (:export
    #:+max-components+ #:+max-arch-label-length+ #:+max-arch-text-length+
    #:+max-code-path-length+ #:+max-component-obligations+
+   #:+max-component-dependencies+
    #:architecture-shape! #:arch-system-shape! #:arch-container-shape!
-   #:arch-component-shape! #:arch-code-shape!
+   #:arch-component-shape! #:arch-dep-shape! #:arch-code-shape!
    #:arch-index-p #:arch-index-by-id #:arch-index-by-name
    #:arch-index-owner-by-input #:arch-index-components-by-ob
    #:arch-index-components #:arch-index-component-ids #:arch-index-target-model
@@ -158,7 +159,7 @@
    #:responds #:rejects #:performs #:on-state #:must-run #:must-not-run
    #:defsystem #:defcompleteness #:defsystem-invariant
    #:rejections-preserve-state #:rejections-have-no-effects #:defexclusion
-   #:defcomponent #:defarchitecture #:deffault-scenario #:deffault-campaign
+   #:c4-dep #:defcomponent #:defarchitecture #:deffault-scenario #:deffault-campaign
    #:system-gate #:bound-system-gate #:history-gate #:refinement-gate
    #:fault-injection-gate #:visual-fault-gate
    #:emit-edn #:emit-json #:contract-digest #:inspect-markdown))

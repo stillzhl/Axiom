@@ -84,6 +84,7 @@
            :relationship "Submits durable writes"
            :inputs #("write")
            :obligations #("behavior" "faults")
+           :depends-on (vec (c4-dep "health-monitor" "Checks primary serving authority"))
            :code (dict :file "examples/visual-failure-review/contracts/probe.py"
                        :symbol "handle_write"
                        :lines "L19-L23"))
@@ -104,6 +105,8 @@
            :relationship "Triggers standby promotion"
            :inputs #("promote")
            :obligations #("behavior" "faults" "proofs")
+           :depends-on (vec (c4-dep "health-monitor" "Verifies old primary is fenced before promotion")
+                            (c4-dep "write-ingress" "Reopens durable write ingress after promotion"))
            :code (dict :file "examples/visual-failure-review/contracts/probe.py"
                        :symbol "handle_promote"
                        :lines "L39-L45")))))

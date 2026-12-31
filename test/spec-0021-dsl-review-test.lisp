@@ -510,7 +510,7 @@
                 (declare (ignore _val))
                 (let ((md (get-output-stream-string out-str)))
                   (assert-equal 0 code)
-                  (assert-substr "# Visual failure review for `cli-vis-proj`" md)
+                  (assert-substr "# C4 architecture & failure-injection review for `cli-vis-proj`" md)
                   (assert-substr "## C4 Architecture" md)
                   (assert-substr "## Shortest witnessed failures" md))))
             (let ((out-str (make-string-output-stream)))

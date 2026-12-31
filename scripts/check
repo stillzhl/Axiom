@@ -1401,6 +1401,114 @@ for name, src, exp in probes:
 
 print(f"0021 CL/EDN gates (helper+emit parity, defer=3/next, deny=2, allow=0/approve) + {len(probes)}/{len(probes)} mutation probes passed")
 PY
+  printf 'running the 0022 C4 SVG review CL/EDN meta-harness and example parity checks\n'
+  python3 -I - <<'PY'
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+axiom = Path("scripts/axiom")
+emit = Path("scripts/axiom-dsl-emit")
+models = Path("specs/0022-c4-architecture-svg-review/models")
+contracts = Path("examples/visual-failure-review/contracts")
+
+def run(cmd):
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+def run_tmp_edn(src):
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "mut.edn"
+        p.write_text(src, encoding="utf-8")
+        return run([axiom, "evaluate", "--input", p, "--format", "json"])
+
+# 1. Verbatim defspec0022-harness parity across defer/deny/allow .lisp + byte-for-byte re-emission parity
+helper_start = "(defun defspec0022-harness"
+call_marker = '(defspec0022-harness "'
+helpers = []
+stages = (
+    ("c4_svg_review_defer", 3),
+    ("c4_svg_review_deny", 2),
+    ("c4_svg_review_allow", 0),
+)
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    for stem, exp in stages:
+        lisp_path = models / f"{stem}.lisp"
+        edn_path = models / f"{stem}.edn"
+        lisp_txt = lisp_path.read_text(encoding="utf-8")
+        i = lisp_txt.index(helper_start)
+        j = lisp_txt.index(call_marker, i)
+        helpers.append(lisp_txt[i:j])
+
+        emitted_path = td_path / f"{stem}.edn"
+        rc, out, err = run([emit, "--input", lisp_path, "--format", "edn", "--output", emitted_path])
+        assert rc == 0 and out == "", (stem, rc, out, err)
+        assert emitted_path.read_bytes() == edn_path.read_bytes(), (
+            f"0022 re-emission mismatch for {edn_path} from {lisp_path}"
+        )
+
+        rc, out, err = run([axiom, "validate", "--input", edn_path, "--format", "json"])
+        assert rc == 0 and json.loads(out)["valid?"] is True, (stem, rc, out, err)
+        rc, out, err = run([axiom, "evaluate", "--input", edn_path, "--format", "json"])
+        assert rc == exp, (stem, rc, exp, out[:400], err[:400])
+        if exp != 3:
+            assert "forall-empty-complete" not in out, stem
+
+    # Also verify failover_service.lisp -> failover_service.edn byte-for-byte parity
+    ex_emitted = td_path / "failover_service.edn"
+    rc, out, err = run([emit, "--input", contracts / "failover_service.lisp", "--format", "edn", "--output", ex_emitted])
+    assert rc == 0 and out == "", ("failover_service", rc, out, err)
+    assert ex_emitted.read_bytes() == (contracts / "failover_service.edn").read_bytes(), (
+        "0022 re-emission mismatch for examples/visual-failure-review/contracts/failover_service.edn"
+    )
+
+assert helpers[0] == helpers[1] == helpers[2], "defspec0022-harness differs across defer/deny/allow .lisp models"
+
+# 2. Stage 1 `next` eligible task and Stage 3 `agent-gate` approve
+rc, out, err = run([axiom, "next", "--input", models / "c4_svg_review_defer.edn", "--format", "json"])
+assert rc == 0, (rc, out, err)
+elig = [e["task"] for e in json.loads(out)["eligible"]]
+assert elig == ["T2-arch-deps-and-dsl"], f"0022 next eligible mismatch: {elig}"
+
+rc, out, err = run([
+    axiom, "agent-gate",
+    "--input", models / "c4_svg_review_allow.edn",
+    "--protocol", "claude-stop-hook",
+    "--format", "json",
+])
+assert rc == 0 and json.loads(out)["decision"] == "approve", (rc, out, err)
+
+# 3. Stage-3 mutation probes on c4_svg_review_allow.edn: zero mutated copies may exit 0
+s3 = (models / "c4_svg_review_allow.edn").read_text(encoding="utf-8")
+ev_marker = ":events ["
+ev_idx = s3.index(ev_marker)
+head3, tail3 = s3[:ev_idx], s3[ev_idx:]
+
+def mutate_events(old, new):
+    assert old in tail3, f"0022 mutation target missing from events: {old!r}"
+    return head3 + tail3.replace(old, new, 1)
+
+probes = [
+    ("m1-passed-false", mutate_events(":passed? true", ":passed? false"), 2),
+    ("m1-fresh-false", mutate_events(":fresh? true", ":fresh? false"), 3),
+    ("m1-digest-tamper", mutate_events(":contract-digest :auto", ':contract-digest "sha256:' + "0" * 64 + '"'), 3),
+    ("m1-low-seeds", mutate_events(":seed-count 200", ":seed-count 99"), 3),
+    ("m1-purity-io", mutate_events('[:core-purity-scan "run-1" "src/architecture.lisp" :yes 0 0]', '[:core-purity-scan "run-1" "src/architecture.lisp" :yes 1 0]'), 2),
+    ("m1-dep-self-reason", mutate_events('[:dep-validation-probe "run-1" "p-dep-self" :self-dep 4 :invalid :self-dependency-forbidden]', '[:dep-validation-probe "run-1" "p-dep-self" :self-dep 4 :invalid :other]'), 2),
+    ("m2-drop-noscript-svg", mutate_events('[:svg-view-probe "run-1" "p-svg-ns" :noscript-static-svg :yes :yes :yes]', ""), 2),
+    ("m2-drop-zero-http", mutate_events('[:security-and-md-probe "run-1" "p-sm-ns" :svg-ns-probe-zero-http :yes :yes]', ""), 2),
+    ("m2-drop-review", mutate_events('[:review-gate-eval "run-1" "rev-spec0022-carbon" "gemini-4-neon-high" :neon "gemini-4-carbon-high" :carbon :approved]', ""), 2),
+    ("m3-spoof-head", mutate_events('[:c4r/arch-deps-and-dsl-audit "run-1"]', '[:c4r/arch-deps-and-dsl-audit "run-1"] [:spec0022-c4-svg-review-verified "run-1"]'), 4),
+    ("m5-same-family-review", mutate_events('"gemini-4-carbon-high" :carbon', '"gemini-4-neon-xhigh" :neon'), 2),
+]
+for name, src, exp in probes:
+    rc, out, err = run_tmp_edn(src)
+    assert rc == exp, (name, rc, exp, out[:300], err[:300])
+
+print(f"0022 CL/EDN gates (helper+emit+example parity, defer=3/next, deny=2, allow=0/approve) + {len(probes)}/{len(probes)} mutation probes passed")
+PY
 else
-  printf '0013, 0015, 0016, 0017, 0018, 0019, 0020 and 0021 CLI checks skipped: python3 unavailable\n'
+  printf '0013, 0015, 0016, 0017, 0018, 0019, 0020, 0021 and 0022 CLI checks skipped: python3 unavailable\n'
 fi

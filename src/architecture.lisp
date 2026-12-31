@@ -12,6 +12,7 @@
 (defconstant +max-arch-text-length+ 512)
 (defconstant +max-code-path-length+ 512)
 (defconstant +max-component-obligations+ 256)
+(defconstant +max-component-dependencies+ 64)
 
 (axv:defschema architecture-shape! "architecture"
     ("system" "container" "components") ("model"))
@@ -20,7 +21,10 @@
 (axv:defschema arch-container-shape! "architecture container"
     ("name" "technology" "purpose"))
 (axv:defschema arch-component-shape! "architecture component"
-    ("id" "name" "purpose" "caller" "relationship" "inputs") ("obligations" "code"))
+    ("id" "name" "purpose" "caller" "relationship" "inputs")
+    ("obligations" "code" "depends-on"))
+(axv:defschema arch-dep-shape! "architecture component dependency"
+    ("target" "relationship"))
 (axv:defschema arch-code-shape! "architecture code pointer"
     ("file" "symbol") ("lines"))
 
@@ -253,6 +257,48 @@
       ;; Reverse per-obligation component lists to preserve declaration order
       (maphash (lambda (k v) (setf (gethash k components-by-ob) (nreverse v)))
                components-by-ob)
+      ;; Pass 2: validate optional inter-component :depends-on edges against complete by-id table
+      (dolist (comp comp-list)
+        (when (axv:ax-map-contains-kw? comp "depends-on")
+          (let* ((comp-id-v (field comp "id"))
+                 (comp-id-str (axv:ax-str-val comp-id-v))
+                 (deps-v (field comp "depends-on"))
+                 (seen-targets (make-hash-table :test #'equal)))
+            (unless (and (axv:ax-vec-p deps-v)
+                         (<= (axv:ax-count deps-v) +max-component-dependencies+))
+              (axv:invalid! "Architecture component :depends-on must be a vector of at most 64 dependencies"
+                            (axv:ax-map-of "reason" (axv:kw "invalid-component-dependencies")
+                                           "component" comp-id-v)))
+            (loop for dep across (axv:ax-vec-items deps-v)
+                  do (arch-dep-shape! dep)
+                     (let ((target-v (field dep "target"))
+                           (rel-v (field dep "relationship")))
+                       (unless (and (axv:id-val-p target-v)
+                                    (gethash (axv:ax-str-val target-v) by-id))
+                         (axv:invalid! "Unknown architecture component dependency :target"
+                                       (axv:ax-map-of "reason" (axv:kw "unknown-dependency-target")
+                                                      "component" comp-id-v
+                                                      "target" (or target-v axv:+nil+))))
+                       (let ((target-str (axv:ax-str-val target-v)))
+                         (when (string= target-str comp-id-str)
+                           (axv:invalid! "Architecture component cannot depend on itself"
+                                         (axv:ax-map-of "reason" (axv:kw "self-dependency-forbidden")
+                                                        "component" comp-id-v
+                                                        "target" target-v)))
+                         (when (gethash target-str seen-targets)
+                           (axv:invalid! "Duplicate dependency :target in architecture component"
+                                         (axv:ax-map-of "reason" (axv:kw "duplicate-dependency-target")
+                                                        "component" comp-id-v
+                                                        "target" target-v)))
+                         (setf (gethash target-str seen-targets) t)
+                         (unless (and (axv:ax-str-p rel-v)
+                                      (axv:non-blank-str-p (axv:ax-str-val rel-v)
+                                                           +max-arch-label-length+))
+                           (axv:invalid! "Architecture dependency :relationship must be nonblank text <= 256 chars"
+                                         (axv:ax-map-of "reason" (axv:kw "invalid-dependency-relationship")
+                                                        "component" comp-id-v
+                                                        "target" target-v
+                                                        "relationship" (or rel-v axv:+nil+))))))))))
       ;; Resolve target :finite-system model & verify total unambiguous input routing
       (let ((target-model
               (cond
@@ -975,6 +1021,16 @@
                                               "failed-obligations" (axv:seq->ax-vec f-obs))))
                                      (when (axv:ax-map-contains-kw? comp "code")
                                        (setf cm (axv:ax-map-assoc-kw cm "code" (field comp "code"))))
+                                     (when (axv:ax-map-contains-kw? comp "depends-on")
+                                       (let ((proj-deps
+                                               (loop for dep across (axv:ax-vec-items (field comp "depends-on"))
+                                                     for t-id = (field dep "target")
+                                                     for t-comp = (gethash (axv:ax-str-val t-id) (arch-index-by-id arch-index))
+                                                     collect (axv:ax-map-of
+                                                              "target" t-id
+                                                              "target-name" (field t-comp "name")
+                                                              "relationship" (field dep "relationship")))))
+                                         (setf cm (axv:ax-map-assoc-kw cm "depends-on" (axv:seq->ax-vec proj-deps)))))
                                      cm))
                      nil))
                (comps-vec (axv:seq->ax-vec comp-entries))

@@ -1253,14 +1253,22 @@
                do (push (cons k (coerce-val kname raw-v)) pairs))
          (axv:pairs->ax-map (nreverse pairs) :reject-duplicates t))))))
 
+(defun c4-dep (target relationship)
+  (when (ax-nil? target)
+    (axv:invalid! "c4-dep requires a non-nil target component id" nil))
+  (when (ax-nil? relationship)
+    (axv:invalid! "c4-dep requires a non-nil relationship description" nil))
+  (axv:ax-map-of "target" (->ax target)
+                 "relationship" (->ax relationship)))
+
 (defun defcomponent (id &rest args)
   (when (ax-nil? id)
     (axv:invalid! "defcomponent requires a non-nil component id" nil))
   (let ((opts (%parse-closed-kv-args
                args
-               '("name" "purpose" "caller" "relationship" "inputs" "obligations" "code")
+               '("name" "purpose" "caller" "relationship" "inputs" "obligations" "code" "depends-on")
                "defcomponent"
-               :seq-keys '("inputs" "obligations"))))
+               :seq-keys '("inputs" "obligations" "depends-on"))))
     (unless (axv:ax-map-contains-kw? opts "inputs")
       (axv:invalid! "defcomponent requires :inputs" nil))
     (when (axv:ax-map-contains-kw? opts "code")
@@ -1634,7 +1642,24 @@
                     (%md-code (%md-label (axv:ax-map-get-kw comp "caller")))
                     (%md-code (%md-join-labels (axv:ax-map-get-kw comp "inputs")))
                     code-cell
-                    obs-cell)))))))
+                    obs-cell)))
+        (let ((dep-rows
+                (loop for comp in comps
+                      when (and (axv:ax-map-p comp)
+                                (axv:ax-map-contains-kw? comp "depends-on"))
+                        append (loop for dep in (ax-items (axv:ax-map-get-kw comp "depends-on"))
+                                     when (axv:ax-map-p dep)
+                                       collect (list (axv:ax-map-get-kw comp "id")
+                                                     (axv:ax-map-get-kw dep "target")
+                                                     (axv:ax-map-get-kw dep "relationship"))))))
+          (when dep-rows
+            (format out "~%### Component Dependencies~%~%")
+            (format out "| Source | Target | Relationship |~%| --- | --- | --- |~%")
+            (dolist (row dep-rows)
+              (format out "| ~A | ~A | ~A |~%"
+                      (%md-code (%md-label (first row)))
+                      (%md-code (%md-label (second row)))
+                      (%md-code (%md-label (third row)))))))))))
 
 (defun %write-fault-campaigns-inspection (out obligations)
   (let ((fault-obs (remove-if-not
