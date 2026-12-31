@@ -8,7 +8,9 @@
 
 Axiom is a local CLI that checks test reports, execution traces and repository
 changes against explicit rules. It can also prove properties of behavior you
-model in `.axl`. Your agent, CI job and reviewer see the same decision and
+model in Common Lisp ([`axiom.dsl`](examples/lisp-project-dsl/README.md),
+expanded into Canonical v1 `.edn`; legacy `.axl` remains supported during
+transition). Your agent, CI job and reviewer see the same decision and
 evidence. No LLM or API key required.
 
 Axiom returns **allow** (0) when the required checks pass, **deny** (2) on a
@@ -45,21 +47,22 @@ binary predates `prove`. From the repository root, run the following.
 
 ```sh
 mkdir -p .cache
-cat > .cache/worker-limit.axl <<'AXL'
-(let [can-start [:<= :active :limit]]
+cat > .cache/worker-limit.lisp <<'LISP'
+(let ((can-start #(:<= :active :limit)))
   (defproof "synth-worker-limit"
-    :sorts {:active :int :limit :int :next :int}
-    :premise [:and [:> :limit 0] [:>= :active 0] [:<= :active :limit]
-               [:= :next [:ite can-start [:+ :active 1] :active]]]
-    :conclusion [:<= :next :limit]))
-AXL
-./scripts/axiom prove --input .cache/worker-limit.axl --format json
+    :sorts (dict :active :int :limit :int :next :int)
+    :premise (vec :and #(:> :limit 0) #(:>= :active 0) #(:<= :active :limit)
+                  (vec := :next (vec :ite can-start #(:+ :active 1) :active)))
+    :conclusion #(:<= :next :limit)))
+LISP
+./scripts/axiom-dsl-emit --input .cache/worker-limit.lisp --output .cache/worker-limit.edn
+./scripts/axiom prove --input .cache/worker-limit.edn --format json
 ```
 
 The first run exits 2. Look for `counterexample-found` and the values in
-`declarations[0].model`. Change only the first line of the file to
-`(let [can-start [:< :active :limit]]` and rerun the last command. The same
-property now returns `proved` (exit 0).
+`declarations[0].model`. Change only the first line of `.cache/worker-limit.lisp`
+to `(let ((can-start #(:< :active :limit)))`, re-emit `.cache/worker-limit.edn`,
+and rerun `prove`. The same property now returns `proved` (exit 0).
 
 </details>
 
