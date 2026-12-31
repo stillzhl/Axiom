@@ -637,10 +637,12 @@ class TestReviewerInspectabilityAndRoundTrip(unittest.TestCase):
                 self.assertEqual(rc, 0, (out, err))
                 self.assertEqual(doc["verdict"], "allow")
             else:
-                # Even without Z3, parsing :/ must succeed (defer exit 3, never parse error exit 4)
+                # Without Z3 on PATH, standalone `axiom prove` must parse and validate `:/`
+                # cleanly and stop at missing-solver (exit 5), never EDN syntax error (exit 4).
                 rc, doc, out, err = run_axiom_json("prove", div_edn)
-                self.assertEqual(rc, 3, (out, err))
-                self.assertEqual(doc["verdict"], "defer")
+                self.assertEqual(rc, 5, (out, err))
+                self.assertEqual(doc["error"], "operational")
+                self.assertEqual(doc["details"]["reason"], "missing-solver")
 
 
 class TestNonExecutionSecurityBoundary(unittest.TestCase):

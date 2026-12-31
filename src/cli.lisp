@@ -248,15 +248,16 @@
                                         nil))))))
                     (cond
                       ((eq kind :symlink)
-                       (when (gethash cand-path seen-symlinks)
-                         (axv:invalid! "Symlink loop detected while inspecting input path"
-                                       (axv:ax-map-of "path" (axv:make-ax-str path))))
-                       (when (>= hops +max-symlink-hops+)
-                         (axv:invalid! "Symlink hop limit exceeded while inspecting input path"
-                                       (axv:ax-map-of "path" (axv:make-ax-str path)
-                                                      "limit" (axv:make-ax-int +max-symlink-hops+))))
-                       (setf (gethash cand-path seen-symlinks) t)
-                       (incf hops)
+                       (let ((state-key (cons cand-path (copy-list remaining))))
+                         (when (gethash state-key seen-symlinks)
+                           (axv:invalid! "Symlink loop detected while inspecting input path"
+                                         (axv:ax-map-of "path" (axv:make-ax-str path))))
+                         (when (>= hops +max-symlink-hops+)
+                           (axv:invalid! "Symlink hop limit exceeded while inspecting input path"
+                                         (axv:ax-map-of "path" (axv:make-ax-str path)
+                                                        "limit" (axv:make-ax-int +max-symlink-hops+))))
+                         (setf (gethash state-key seen-symlinks) t)
+                         (incf hops))
                        (let ((target (axfs:readlink-raw cand-path)))
                          (when (and (null remaining) (lisp-suffix-p target))
                            (axv:invalid! +lisp-reject-message+

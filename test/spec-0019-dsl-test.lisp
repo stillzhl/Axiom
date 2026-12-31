@@ -644,5 +644,17 @@
       ;; Also check relative symlinked directory target (dir1/linkdir2 -> ../realdir/sub)
       (sb-posix:symlink "../realdir/sub" (concatenate 'string dir1 "/linkdir2"))
       (assert-axiom-error (:invalid :substr "Offline evaluator never executes Common Lisp")
-        (axcli::reject-lisp-source! (concatenate 'string dir1 "/linkdir2/evil.axl"))))))
+        (axcli::reject-lisp-source! (concatenate 'string dir1 "/linkdir2/evil.axl")))
+      ;; Simulate macOS /var -> /private/var: symlinked prefix dir traversed twice via absolute target
+      (let ((alias-dir (concatenate 'string td "/alias-root")))
+        (sb-posix:symlink td alias-dir)
+        (sb-posix:symlink (concatenate 'string alias-dir "/realdir/sub")
+                          (concatenate 'string dir1 "/linkdir-mac"))
+        (assert-axiom-error (:invalid :substr "Offline evaluator never executes Common Lisp")
+          (axcli::reject-lisp-source! (concatenate 'string alias-dir "/dir1/linkdir-mac/evil.axl"))))
+      ;; True mutual symlink loop must still fail closed with symlink loop error
+      (sb-posix:symlink (concatenate 'string dir1 "/loop-b") (concatenate 'string dir1 "/loop-a"))
+      (sb-posix:symlink (concatenate 'string dir1 "/loop-a") (concatenate 'string dir1 "/loop-b"))
+      (assert-axiom-error (:invalid :substr "Symlink loop detected")
+        (axcli::reject-lisp-source! (concatenate 'string dir1 "/loop-a"))))))
 
