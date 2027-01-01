@@ -8,7 +8,7 @@
 
 Axiom checks test reports, execution traces, finite-system models, fault-injection campaigns, and SMT proofs against explicit project contracts. Author human-readable, programmable rules in Common Lisp (`axiom.dsl`), compile them once on reviewed revisions into static Canonical v1 `.edn` data, and run the native offline `axiom` CLI anywhere—no LLM, network call, or API key required.
 
-Every evaluation produces a reproducible SHA-256 `:decision/id` and a fail-closed verdict: **`allow`** (`0`), **`deny`** (`2`), or **`defer`** (`3`).
+Every evaluation produces a reproducible SHA-256 `:decision/id` and a fail-closed verdict: **`allow`** (`0`), **`deny`** (`2`), or **`defer`** (`3`). Axiom is actively used to facilitate and verify the ongoing development of [HomeKV](https://github.com/stillzhl/homekv) (whose domain contracts, Z3 proofs, C4 architecture reviews, and CI gates live in the HomeKV repository).
 
 ## What Axiom Guarantees
 
